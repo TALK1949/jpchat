@@ -316,61 +316,118 @@
   });
   loadSavedSettings();
 
+  // 診斷用：網址後面加上 ?safe=1 會停用振假名與雲端同步，用來判斷卡頓是不是它們造成的
+  var SAFE_MODE = /[?&]safe=1/.test(location.search);
   var furiganaStarted = false;
   var isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
                  (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 900);
 
-  function loadScriptAsync(src) {
+  // 振假名轉換放在「背景執行緒（Web Worker）」裡跑，字典再大、再慢，也不會讓頁面卡死
+  var furiWorker = null, furiJobs = {}, furiJobId = 0, furiTimer = null;
+
+  function furiWorkerMain() {
+    self.window = self;
+    var ks = null;
+    function errText(err) { return String((err && err.message) || err); }
+    self.onmessage = function(e) {
+      var m = e.data;
+      if (m.type === 'init') {
+        try {
+          importScripts(m.kuroshiroUrl, m.analyzerUrl);
+          var K = (self.Kuroshiro && typeof self.Kuroshiro.default === 'function') ? self.Kuroshiro.default : self.Kuroshiro;
+          var A = (self.KuromojiAnalyzer && typeof self.KuromojiAnalyzer.default === 'function') ? self.KuromojiAnalyzer.default : self.KuromojiAnalyzer;
+          if (typeof K !== 'function' || typeof A !== 'function') throw new Error('元件未就緒');
+          ks = new K();
+          ks.init(new A({ dictPath: m.dictPath })).then(
+            function() { self.postMessage({ type: 'ready' }); },
+            function(err) { self.postMessage({ type: 'error', message: errText(err) }); }
+          );
+        } catch (err) {
+          self.postMessage({ type: 'error', message: errText(err) });
+        }
+      } else if (m.type === 'convert') {
+        if (!ks) { self.postMessage({ type: 'result', id: m.id, error: 'not ready' }); return; }
+        ks.convert(m.text, { to: 'hiragana', mode: 'furigana' }).then(
+          function(html) { self.postMessage({ type: 'result', id: m.id, html: html }); },
+          function(err) { self.postMessage({ type: 'result', id: m.id, error: errText(err) }); }
+        );
+      }
+    };
+  }
+
+  function furiganaFail(msg) {
+    clearInterval(furiTimer);
+    if (furiWorker) { try { furiWorker.terminate(); } catch (e) {} }
+    furiWorker = null;
+    kuroshiroReady = false;
+    furiganaStarted = false;
+    furiganaStatusEl.textContent = '振假名載入失敗（' + msg + '），將顯示純文字。重新勾選開關可再試一次';
+  }
+
+  function furiganaConvert(text) {
     return new Promise(function(resolve, reject) {
-      var el = document.createElement('script');
-      el.src = src;
-      el.onload = resolve;
-      el.onerror = function() { reject(new Error('載入失敗：' + src)); };
-      document.head.appendChild(el);
+      if (!furiWorker || !kuroshiroReady) { reject(new Error('not ready')); return; }
+      var id = ++furiJobId;
+      furiJobs[id] = { resolve: resolve, reject: reject };
+      furiWorker.postMessage({ type: 'convert', id: id, text: text });
     });
   }
 
-  // 振假名字典很大（約十幾 MB），而且要在手機上解析，所以改成「頁面開好之後才載入」，手機預設不自動載入
   function initFurigana() {
     if (furiganaStarted) return;
     furiganaStarted = true;
-    furiganaStatusEl.textContent = '振假名字典載入中…（手機可能需要數十秒，期間畫面可能短暫卡頓）';
-    loadScriptAsync('https://cdn.jsdelivr.net/npm/kuroshiro@1.2.0/dist/kuroshiro.min.js')
-      .then(function() { return loadScriptAsync('https://cdn.jsdelivr.net/npm/kuroshiro-analyzer-kuromoji@1.1.0/dist/kuroshiro-analyzer-kuromoji.min.js'); })
-      .then(function() {
-        var KuroshiroCtor = (window.Kuroshiro && typeof window.Kuroshiro.default === 'function')
-          ? window.Kuroshiro.default : window.Kuroshiro;
-        var AnalyzerCtor = (window.KuromojiAnalyzer && typeof window.KuromojiAnalyzer.default === 'function')
-          ? window.KuromojiAnalyzer.default : window.KuromojiAnalyzer;
-        if (typeof KuroshiroCtor !== 'function' || typeof AnalyzerCtor !== 'function') {
-          throw new Error('元件未就緒');
+    try {
+      var code = '(' + furiWorkerMain.toString() + ')()';
+      furiWorker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    } catch (e) {
+      furiWorker = null;
+      furiganaStarted = false;
+      furiganaStatusEl.textContent = '此瀏覽器無法啟用背景處理，振假名停用（將顯示純文字）';
+      return;
+    }
+    var t0 = Date.now();
+    furiganaStatusEl.textContent = '振假名字典在背景載入中…（頁面不會被卡住，可以先使用）';
+    furiTimer = setInterval(function() {
+      furiganaStatusEl.textContent = '振假名字典在背景載入中… 已等待 ' + Math.round((Date.now() - t0) / 1000) + ' 秒（頁面不會被卡住，可以先使用）';
+    }, 1000);
+    furiWorker.onmessage = function(e) {
+      var m = e.data;
+      if (m.type === 'ready') {
+        clearInterval(furiTimer);
+        kuroshiroReady = true;
+        furiganaStatusEl.textContent = '振假名字典已就緒（漢字上方會自動標注假名，耗時 ' + Math.round((Date.now() - t0) / 1000) + ' 秒）';
+      } else if (m.type === 'error') {
+        furiganaFail(m.message);
+      } else if (m.type === 'result') {
+        var job = furiJobs[m.id];
+        if (job) {
+          delete furiJobs[m.id];
+          if (m.error) job.reject(new Error(m.error)); else job.resolve(m.html);
         }
-        var ks = new KuroshiroCtor();
-        return ks.init(new AnalyzerCtor({
-          dictPath: 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict/'
-        })).then(function() {
-          kuroshiroInstance = ks;
-          kuroshiroReady = true;
-          furiganaStatusEl.textContent = '振假名字典已就緒（漢字上方會自動標注假名）';
-        });
-      })
-      .catch(function() {
-        furiganaStarted = false;
-        furiganaStatusEl.textContent = '振假名載入失敗，將顯示純文字（重新勾選開關可再試一次）';
-      });
+      }
+    };
+    furiWorker.onerror = function(e) { furiganaFail((e && e.message) || '背景程式錯誤'); };
+    furiWorker.postMessage({
+      type: 'init',
+      kuroshiroUrl: 'https://cdn.jsdelivr.net/npm/kuroshiro@1.2.0/dist/kuroshiro.min.js',
+      analyzerUrl: 'https://cdn.jsdelivr.net/npm/kuroshiro-analyzer-kuromoji@1.1.0/dist/kuroshiro-analyzer-kuromoji.min.js',
+      dictPath: 'https://cdn.jsdelivr.net/npm/kuromoji@0.1.2/dict/'
+    });
   }
 
   // 手機第一次開啟時預設關閉振假名；電腦則在頁面開好後稍等再載入
   if (localStorage.getItem('jp_chat_enableFurigana') === null && isMobile) {
     enableFuriganaEl.checked = false;
   }
-  if (enableFuriganaEl.checked) {
+  if (SAFE_MODE) {
+    furiganaStatusEl.textContent = '🛡 安全模式：已停用振假名與雲端同步';
+  } else if (enableFuriganaEl.checked) {
     setTimeout(initFurigana, 1500);
   } else {
     furiganaStatusEl.textContent = '振假名已關閉（需要時勾選上方開關，字典較大，手機載入可能較慢）';
   }
   enableFuriganaEl.addEventListener('change', function() {
-    if (this.checked) initFurigana();
+    if (this.checked && !SAFE_MODE) initFurigana();
   });
 
   function stripVocabTags(text) {
@@ -383,11 +440,11 @@
 
   function renderTextWithFurigana(targetSpan, prefix, rawText) {
     var cleanText = stripVocabTags(rawText);
-    if (!enableFuriganaEl.checked || !kuroshiroReady || !kuroshiroInstance) {
+    if (!enableFuriganaEl.checked || !kuroshiroReady || !furiWorker) {
       targetSpan.textContent = prefix + cleanText;
       return;
     }
-    kuroshiroInstance.convert(cleanText, { to: 'hiragana', mode: 'furigana' }).then(function(html) {
+    furiganaConvert(cleanText).then(function(html) {
       targetSpan.innerHTML = escapeHtml(prefix) + html;
       autoScroll();
     }).catch(function() {
@@ -409,6 +466,18 @@
     localStorage.setItem('jp_chat_vocab_items', JSON.stringify(vocabItems));
   }
 
+  function applySyncData(data) {
+    if (data && data.ok && Array.isArray(data.items)) {
+      vocabItems = data.items;
+      saveLocalVocab();
+      renderVocabList();
+      vocabSyncStatusEl.textContent = '已與 Google 試算表同步（共 ' + vocabItems.length + ' 筆）';
+    } else {
+      vocabSyncStatusEl.textContent = '同步讀取失敗：' + (data && data.error ? data.error : '回應格式錯誤');
+    }
+  }
+
+  // 優先用 fetch 讀取（不帶 Google 登入 cookie，也不會被擋腳本的擴充功能影響），失敗才退回 JSONP
   function syncFromCloud() {
     var url = document.getElementById('syncUrl').value.trim();
     var token = document.getElementById('syncToken').value.trim();
@@ -417,6 +486,24 @@
       return;
     }
     vocabSyncStatusEl.textContent = '正在從 Google 試算表讀取最新單詞…';
+    var sep = url.indexOf('?') >= 0 ? '&' : '?';
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 10000) : null;
+    fetch(url + sep + 'token=' + encodeURIComponent(token), {
+      credentials: 'omit',
+      signal: ctrl ? ctrl.signal : undefined
+    })
+      .then(function(res) { return res.json(); })
+      .then(function(data) { clearTimeout(timer); applySyncData(data); })
+      .catch(function(err) {
+        clearTimeout(timer);
+        syncViaJsonp(url, token, (err && err.name ? err.name : 'Error') + (err && err.message ? '：' + err.message : ''));
+      });
+  }
+
+  function syncViaJsonp(url, token, fetchNote) {
+    vocabSyncStatusEl.textContent = '改用備用方式讀取中…';
+    var why = '（fetch：' + (fetchNote || '未知') + '）';
 
     var cbName = '__jpVocabJsonpCb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
     var scriptEl = document.createElement('script');
@@ -426,7 +513,7 @@
       if (done) return;
       done = true;
       cleanupJsonp();
-      vocabSyncStatusEl.textContent = '同步逾時，暫時顯示本機資料';
+      vocabSyncStatusEl.textContent = '同步逾時，暫時顯示本機資料' + why;
     }, 8000);
 
     function cleanupJsonp() {
@@ -441,21 +528,14 @@
       if (done) return;
       done = true;
       cleanupJsonp();
-      if (data && data.ok && Array.isArray(data.items)) {
-        vocabItems = data.items;
-        saveLocalVocab();
-        renderVocabList();
-        vocabSyncStatusEl.textContent = '已與 Google 試算表同步（共 ' + vocabItems.length + ' 筆）';
-      } else {
-        vocabSyncStatusEl.textContent = '同步讀取失敗：' + (data && data.error ? data.error : '回應格式錯誤');
-      }
+      applySyncData(data);
     };
 
     scriptEl.onerror = function() {
       if (done) return;
       done = true;
       cleanupJsonp();
-      vocabSyncStatusEl.textContent = 'JSONP 讀取失敗，請確認 Apps Script 已部署為「所有人」且支援 callback';
+      vocabSyncStatusEl.textContent = '讀取失敗：腳本被擋住或網址錯誤。請檢查瀏覽器擴充功能／防護軟體是否擋了 script.google.com 與 googleusercontent.com，並確認 Apps Script 部署為「所有人」' + why;
     };
 
     var sep = url.indexOf('?') >= 0 ? '&' : '?';
@@ -862,7 +942,7 @@
   });
 
   loadLocalVocab();
-  syncFromCloud();
+  if (!SAFE_MODE) syncFromCloud();
 
   logEl.addEventListener('scroll', function() {
     lockedScrollUp = (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) > 24;
