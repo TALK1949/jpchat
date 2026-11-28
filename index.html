@@ -154,6 +154,24 @@
             </div>
           </div>
 
+          <div class="cfg-box" style="margin-top:14px;padding-top:12px;border-top:1px dashed #cfd4da;">
+            <label>📦 設定備份與轉移（三組 Key、同步網址、Token）</label>
+            <div class="hint" style="margin:4px 0 8px;">⚠ 設定檔、連結與 QR 碼內含 API Key 明文，請當成密碼保管，不要傳給別人或放到公開的地方。</div>
+            <button type="button" id="cfgExportBtn" class="btn-gray" style="margin-top:0;">匯出設定檔</button>
+            <button type="button" id="cfgImportBtn" class="btn-gray" style="margin-top:0;">匯入設定檔</button>
+            <button type="button" id="cfgLinkBtn" class="btn-gray" style="margin-top:0;">複製設定連結</button>
+            <button type="button" id="cfgQrBtn" class="btn-gray" style="margin-top:0;">顯示設定 QR</button>
+            <input type="file" id="cfgImportFile" accept=".json,application/json" style="display:none;">
+            <label style="margin-top:10px;">公開網址（只有在「本機檔案」打開時才需要填，用來產生連結／QR；例如 https://帳號.github.io/倉庫名/）</label>
+            <input type="text" id="shareBaseUrl" placeholder="在 GitHub 網頁上使用時留空即可">
+            <div class="hint" id="cfgMsg" style="margin-top:8px;"></div>
+            <div id="cfgQrWrap" style="display:none;margin-top:8px;text-align:center;">
+              <canvas id="cfgQrCanvas" style="max-width:100%;image-rendering:pixelated;border:1px solid #e5e5e5;border-radius:8px;"></canvas>
+              <div class="hint" id="cfgQrTimer"></div>
+              <button type="button" id="cfgQrHideBtn" class="btn-gray" style="margin-top:6px;">立即隱藏</button>
+            </div>
+          </div>
+
           <label class="check-row">
             <input type="checkbox" id="enableAutoVocab" checked>
             <span>問詞義時背景自動提取收錄（問「〜ってどういう意味」「〜って何」等會自動判斷）</span>
@@ -297,7 +315,7 @@
     mobileToggleArrow.textContent = collapsed ? '展開 ▼' : '收合 ▲';
   });
 
-  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'paceSelect', 'modelName', 'syncUrl', 'syncToken', 'sysPrompt'];
+  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'paceSelect', 'modelName', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl'];
   function loadSavedSettings() {
     persistIds.forEach(function(id) {
       var val = localStorage.getItem('jp_chat_' + id);
@@ -1497,6 +1515,194 @@
       if (activeSession) openSocket(true, false);
     }, 800);
   });
+
+  // ======== 設定備份與轉移：匯出／匯入設定檔、設定連結、QR 碼 ========
+  var cfgMsgEl = document.getElementById('cfgMsg');
+  var cfgQrWrap = document.getElementById('cfgQrWrap');
+  var cfgQrCanvas = document.getElementById('cfgQrCanvas');
+  var cfgQrTimerEl = document.getElementById('cfgQrTimer');
+  var cfgQrInterval = null;
+
+  function cfgMsg(t) { cfgMsgEl.textContent = t; }
+
+  function cfgCollect() {
+    function v(id) { return document.getElementById(id).value.trim(); }
+    return { keys: [v('apiKey1'), v('apiKey2'), v('apiKey3')], syncUrl: v('syncUrl'), syncToken: v('syncToken') };
+  }
+
+  // 把設定檔或連結裡的資料整理成統一格式；格式不對回傳 null
+  function cfgNormalize(o) {
+    if (!o || typeof o !== 'object') return null;
+    var keys = o.apiKeys || o.k;
+    var url = (o.syncUrl !== undefined) ? o.syncUrl : o.u;
+    var tok = (o.syncToken !== undefined) ? o.syncToken : o.t;
+    if (!Array.isArray(keys)) return null;
+    var k3 = [];
+    for (var i = 0; i < 3; i++) k3.push(typeof keys[i] === 'string' ? keys[i].trim() : '');
+    return { keys: k3, syncUrl: typeof url === 'string' ? url.trim() : '', syncToken: typeof tok === 'string' ? tok.trim() : '' };
+  }
+
+  function cfgB64Encode(str) {
+    return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function cfgB64Decode(b64) {
+    b64 = b64.replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    return decodeURIComponent(escape(atob(b64)));
+  }
+
+  // 確認後套用：填入欄位並存進 localStorage
+  function cfgApply(c, sourceLabel) {
+    var lines = [];
+    for (var i = 0; i < 3; i++) lines.push('・Key ' + (i + 1) + '：' + (c.keys[i] ? '…' + c.keys[i].slice(-4) : '（空）'));
+    lines.push('・同步網址：' + (c.syncUrl ? '已設定' : '（空）'));
+    lines.push('・同步 Token：' + (c.syncToken ? '已設定' : '（空）'));
+    if (!confirm('要從「' + sourceLabel + '」匯入以下設定嗎？\n\n' + lines.join('\n') + '\n\n這會覆蓋目前頁面上對應的欄位。')) {
+      cfgMsg('已取消匯入');
+      return false;
+    }
+    var map = { apiKey1: c.keys[0], apiKey2: c.keys[1], apiKey3: c.keys[2], syncUrl: c.syncUrl, syncToken: c.syncToken };
+    Object.keys(map).forEach(function(id) {
+      document.getElementById(id).value = map[id];
+      try { localStorage.setItem('jp_chat_' + id, map[id]); } catch (e) {}
+    });
+    cfgMsg('✅ 已匯入設定（來源：' + sourceLabel + '）' + (c.syncUrl ? '，正在同步詞庫…' : ''));
+    if (c.syncUrl) syncFromCloud();
+    return true;
+  }
+
+  // 匯出設定檔
+  document.getElementById('cfgExportBtn').addEventListener('click', function() {
+    var c = cfgCollect();
+    if (!c.keys.some(Boolean) && !c.syncUrl) { alert('目前沒有可匯出的設定'); return; }
+    var pkg = { app: 'jp-chat-settings', version: 1, exportedAt: new Date().toISOString(),
+                apiKeys: c.keys, syncUrl: c.syncUrl, syncToken: c.syncToken };
+    var blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'jp-chat-settings.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+    cfgMsg('已匯出 jp-chat-settings.json（內含 Key 明文，請妥善保管）');
+  });
+
+  // 匯入設定檔
+  var cfgImportFile = document.getElementById('cfgImportFile');
+  document.getElementById('cfgImportBtn').addEventListener('click', function() { cfgImportFile.value = ''; cfgImportFile.click(); });
+  cfgImportFile.addEventListener('change', function() {
+    var f = cfgImportFile.files && cfgImportFile.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function() {
+      try {
+        var c = cfgNormalize(JSON.parse(String(reader.result)));
+        if (!c) throw new Error('不是有效的設定檔');
+        cfgApply(c, '設定檔 ' + f.name);
+      } catch (e) {
+        cfgMsg('❌ 匯入失敗：' + e.message);
+      }
+    };
+    reader.onerror = function() { cfgMsg('❌ 讀取檔案失敗'); };
+    reader.readAsText(f);
+  });
+
+  // 產生設定連結（設定資料放在 # 後面，不會被送到伺服器）
+  function cfgBaseUrl() {
+    var typed = document.getElementById('shareBaseUrl').value.trim();
+    if (typed) return typed.split('#')[0];
+    if (location.protocol === 'http:' || location.protocol === 'https:') return location.origin + location.pathname;
+    return '';
+  }
+  function cfgBuildLink() {
+    var base = cfgBaseUrl();
+    if (!base) {
+      alert('目前是用本機檔案打開的，連結在別的裝置上打不開。\n請先在「公開網址」欄位填入網頁的公開網址（例如 https://帳號.github.io/倉庫名/）。');
+      return '';
+    }
+    var c = cfgCollect();
+    if (!c.keys.some(Boolean) && !c.syncUrl) { alert('目前沒有可匯出的設定'); return ''; }
+    return base + '#cfg=' + cfgB64Encode(JSON.stringify({ v: 1, k: c.keys, u: c.syncUrl, t: c.syncToken }));
+  }
+
+  document.getElementById('cfgLinkBtn').addEventListener('click', function() {
+    var link = cfgBuildLink();
+    if (!link) return;
+    var done = function() { cfgMsg('已複製設定連結，貼到另一台電腦的瀏覽器開啟即可（內含 Key 明文，用完請勿保留）'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function() { window.prompt('請手動複製這個連結：', link); });
+    } else {
+      window.prompt('請手動複製這個連結：', link);
+    }
+  });
+
+  // QR 碼（按下按鈕時才載入產生套件）
+  function cfgLoadQrLib() {
+    if (window.qrcode) return Promise.resolve();
+    return new Promise(function(resolve, reject) {
+      var el = document.createElement('script');
+      el.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+      el.onload = resolve;
+      el.onerror = function() { reject(new Error('QR 套件載入失敗，請檢查網路')); };
+      document.head.appendChild(el);
+    });
+  }
+  function cfgHideQr() {
+    if (cfgQrInterval) { clearInterval(cfgQrInterval); cfgQrInterval = null; }
+    cfgQrWrap.style.display = 'none';
+    cfgQrCanvas.width = 1; cfgQrCanvas.height = 1;
+  }
+  document.getElementById('cfgQrHideBtn').addEventListener('click', cfgHideQr);
+
+  document.getElementById('cfgQrBtn').addEventListener('click', function() {
+    var link = cfgBuildLink();
+    if (!link) return;
+    cfgMsg('產生 QR 碼中…');
+    cfgLoadQrLib().then(function() {
+      var qr = window.qrcode(0, 'L');
+      qr.addData(link);
+      qr.make();
+      var n = qr.getModuleCount(), cell = 5, margin = 4, size = (n + margin * 2) * cell;
+      cfgQrCanvas.width = size; cfgQrCanvas.height = size;
+      var g = cfgQrCanvas.getContext('2d');
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, size, size);
+      g.fillStyle = '#000000';
+      for (var r = 0; r < n; r++) {
+        for (var col = 0; col < n; col++) {
+          if (qr.isDark(r, col)) g.fillRect((col + margin) * cell, (r + margin) * cell, cell, cell);
+        }
+      }
+      cfgQrWrap.style.display = 'block';
+      var left = 60;
+      cfgQrTimerEl.textContent = '請用手機「內建相機」掃描（' + left + ' 秒後自動隱藏，請勿截圖）';
+      if (cfgQrInterval) clearInterval(cfgQrInterval);
+      cfgQrInterval = setInterval(function() {
+        left--;
+        if (left <= 0) { cfgHideQr(); cfgMsg('QR 碼已自動隱藏'); return; }
+        cfgQrTimerEl.textContent = '請用手機「內建相機」掃描（' + left + ' 秒後自動隱藏，請勿截圖）';
+      }, 1000);
+      cfgMsg('QR 碼已產生');
+    }).catch(function(e) {
+      cfgMsg('❌ 產生 QR 碼失敗：' + e.message);
+    });
+  });
+
+  // 開啟頁面時，如果網址帶有設定資料（#cfg=…），先把它從網址列清掉，再詢問是否匯入
+  function cfgHandleHash() {
+    var m = /^#cfg=([A-Za-z0-9_\-]+)$/.exec(location.hash);
+    if (!m) return;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    try {
+      var c = cfgNormalize(JSON.parse(cfgB64Decode(m[1])));
+      if (!c) throw new Error('格式不符');
+      cfgApply(c, '設定連結／QR 碼');
+    } catch (e) {
+      cfgMsg('❌ 設定連結無法讀取：' + e.message);
+    }
+  }
+  setTimeout(cfgHandleHash, 300);
+  // ======== 設定備份與轉移 結束 ========
 
   startBtn.addEventListener('click', function() {
     keyList = collectKeys();
