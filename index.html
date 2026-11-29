@@ -300,6 +300,11 @@
 ・シリアスで感情に響く作品や、ディストピア系のアニメ・漫画が好き。
 ・ゲーム（FF14など）やPC作業、静かな環境が好き。
 ※重要：毎回無理にこれらの話題を出さないでください。会話の流れで自然に関係した時だけ、友達として軽く触れてください。</textarea>
+          <div class="btn-grid" style="margin-top:8px;">
+            <button type="button" id="promptSaveBtn" class="btn-gray">☁️ 儲存到雲端</button>
+            <button type="button" id="promptPullBtn" class="btn-gray">⬇️ 從雲端讀取</button>
+          </div>
+          <div class="hint" id="promptSyncMsg">修改後按「儲存到雲端」，其他裝置開啟網頁時會自動讀回並套用（需先填寫同步網址與密碼）。</div>
         </div>
       </details>
     </div>
@@ -1605,6 +1610,142 @@
     }, 800);
   });
 
+  // ======== System Prompt 雲端同步（存到 Google 試算表的 Config 分頁） ========
+  var promptMsgEl = document.getElementById('promptSyncMsg');
+  var promptTa = document.getElementById('sysPrompt');
+  var promptSaveBtn = document.getElementById('promptSaveBtn');
+  var promptPullBtn = document.getElementById('promptPullBtn');
+  var PROMPT_DIRTY_KEY = 'jp_chat_sysPromptDirty';
+
+  function promptMsg(t) { promptMsgEl.textContent = t; }
+  function isPromptDirty() { try { return localStorage.getItem(PROMPT_DIRTY_KEY) === '1'; } catch (e) { return false; } }
+  function setPromptDirty(flag) {
+    try { if (flag) localStorage.setItem(PROMPT_DIRTY_KEY, '1'); else localStorage.removeItem(PROMPT_DIRTY_KEY); } catch (e) {}
+  }
+  function cloudCreds() {
+    return { url: document.getElementById('syncUrl').value.trim(), token: document.getElementById('syncToken').value.trim() };
+  }
+
+  // 使用者親手改過內容（程式自動套用不會觸發 input 事件）
+  promptTa.addEventListener('input', function() {
+    setPromptDirty(true);
+    promptMsg('有尚未儲存到雲端的修改（按「儲存到雲端」後，其他裝置才會讀到）');
+  });
+
+  // 備用讀取方式：JSONP
+  function cloudConfigJsonp(url, token) {
+    return new Promise(function(resolve, reject) {
+      var cb = '__cfgcb' + Date.now() + Math.floor(Math.random() * 1000);
+      var el = document.createElement('script');
+      var finished = false;
+      var timer = setTimeout(function() { finish(new Error('逾時')); }, 10000);
+      function finish(err, data) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+        if (el.parentNode) el.parentNode.removeChild(el);
+        if (err) reject(err); else resolve(data);
+      }
+      window[cb] = function(data) { finish(null, data); };
+      el.onerror = function() { finish(new Error('腳本被擋住或網址錯誤')); };
+      el.src = url + (url.indexOf('?') >= 0 ? '&' : '?') + 'type=config&token=' + encodeURIComponent(token) + '&callback=' + cb;
+      document.head.appendChild(el);
+    });
+  }
+
+  // 讀取雲端設定：優先 fetch（不帶登入資訊），失敗再退回 JSONP
+  function cloudGetConfig() {
+    var c = cloudCreds();
+    if (!c.url) return Promise.reject(new Error('尚未填寫同步網址'));
+    var q = c.url + (c.url.indexOf('?') >= 0 ? '&' : '?') + 'type=config&token=' + encodeURIComponent(c.token);
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 10000) : null;
+    return fetch(q, { credentials: 'omit', signal: ctrl ? ctrl.signal : undefined })
+      .then(function(res) { return res.json(); })
+      .then(function(d) { clearTimeout(timer); return d; })
+      .catch(function() { clearTimeout(timer); return cloudConfigJsonp(c.url, c.token); });
+  }
+
+  function markPromptClean() { setPromptDirty(false); }
+
+  // auto=true：頁面開啟時自動執行（沒填同步網址就安靜略過）
+  function pullPrompt(auto) {
+    var c = cloudCreds();
+    if (!c.url) {
+      if (!auto) promptMsg('請先在上方填入同步網址與密碼');
+      return Promise.resolve();
+    }
+    promptMsg('從雲端讀取 System Prompt 中…');
+    return cloudGetConfig().then(function(data) {
+      if (!data || !data.ok) throw new Error(data && data.error ? data.error : '回應格式錯誤');
+      if (!data.config) throw new Error('Apps Script 還是舊版（請貼上新版程式碼並重新部署）');
+      var entry = data.config.sysPrompt;
+      if (!entry || !entry.value) {
+        promptMsg('雲端還沒有儲存過 System Prompt（修改後按「儲存到雲端」即可建立）');
+        return;
+      }
+      var cloud = entry.value;
+      if (cloud === promptTa.value) {
+        markPromptClean();
+        promptMsg('已與雲端一致（雲端更新時間：' + entry.updatedAt + '）');
+        return;
+      }
+      if (isPromptDirty()) {
+        if (auto) {
+          promptMsg('⚠ 雲端有不同的版本，但這台裝置有尚未儲存的修改，所以沒有自動套用。按「儲存到雲端」可用本機版本覆蓋雲端；按「從雲端讀取」則改用雲端版本。');
+          return;
+        }
+        if (!confirm('這台裝置有尚未儲存的修改，改用雲端版本會覆蓋它。要繼續嗎？')) {
+          promptMsg('已取消，保留本機版本');
+          return;
+        }
+      }
+      promptTa.value = cloud;
+      try { localStorage.setItem('jp_chat_sysPrompt', cloud); } catch (e) {}
+      markPromptClean();
+      promptMsg('✅ 已套用雲端的 System Prompt（雲端更新時間：' + entry.updatedAt + '；下次按「開始對話」時生效）');
+    }).catch(function(e) {
+      promptMsg('❌ 從雲端讀取失敗：' + e.message);
+    });
+  }
+
+  function savePrompt() {
+    var c = cloudCreds();
+    var value = promptTa.value;
+    if (!c.url) { promptMsg('請先在上方填入同步網址與密碼'); return; }
+    if (!value.trim()) { promptMsg('System Prompt 是空的，不會儲存（避免把雲端的內容清空）'); return; }
+    if (value.length > 40000) { promptMsg('內容太長（超過 40000 字），無法儲存'); return; }
+    promptSaveBtn.disabled = true;
+    promptMsg('儲存到雲端中…');
+    fetch(c.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ token: c.token, action: 'setConfig', key: 'sysPrompt', value: value })
+    })
+      .then(function(res) { return res.json(); })
+      .then(function(data) {
+        if (data && data.ok && data.action === 'configSaved') {
+          markPromptClean();
+          promptMsg('✅ 已儲存到雲端（' + (data.updatedAt || '剛剛') + '）。其他裝置開啟網頁時會自動套用。');
+        } else if (data && data.error === 'Empty term') {
+          promptMsg('❌ Apps Script 還是舊版，不認得這個指令。請貼上新版程式碼並「重新部署」。');
+        } else {
+          promptMsg('❌ 儲存失敗：' + (data && data.error ? data.error : '未知錯誤'));
+        }
+      })
+      .catch(function() {
+        promptMsg('❌ 儲存失敗（網路或同步網址有問題），內容仍保存在這台裝置');
+      })
+      .then(function() { promptSaveBtn.disabled = false; });
+  }
+
+  promptSaveBtn.addEventListener('click', savePrompt);
+  promptPullBtn.addEventListener('click', function() { pullPrompt(false); });
+  // 開啟頁面時自動讀回雲端版本（安全模式除外）
+  if (!SAFE_MODE) setTimeout(function() { pullPrompt(true); }, 900);
+  // ======== System Prompt 雲端同步 結束 ========
+
   // ======== 設定備份與轉移：匯出／匯入設定檔、設定連結、QR 碼 ========
   var cfgMsgEl = document.getElementById('cfgMsg');
   var cfgQrWrap = document.getElementById('cfgQrWrap');
@@ -1656,7 +1797,7 @@
       try { localStorage.setItem('jp_chat_' + id, map[id]); } catch (e) {}
     });
     cfgMsg('✅ 已匯入設定（來源：' + sourceLabel + '）' + (c.syncUrl ? '，正在同步詞庫…' : ''));
-    if (c.syncUrl) syncFromCloud();
+    if (c.syncUrl) { syncFromCloud(); pullPrompt(true); }
     return true;
   }
 
