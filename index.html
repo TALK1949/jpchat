@@ -95,6 +95,10 @@
   .sys { color: var(--sys); font-size: 12px; line-height: 1.4; background: transparent; font-style: italic; }
   .grab-btn { flex-shrink: 0; margin: 2px 0 0 0; padding: 2px 7px; font-size: 11px; font-weight: 600; background: var(--grab-bg); color: var(--grab-text); border: 1px solid var(--grab-border); border-radius: 5px; line-height: 1.4; }
   .grab-btn:hover { background: var(--grab-hover); }
+  .line-btns { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; align-items: stretch; }
+  .line-btns .grab-btn { margin: 0; }
+  .replay-btn { text-align: center; }
+  .replay-btn:disabled { opacity: 0.35; cursor: not-allowed; }
   .cand-bar { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--dash); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; line-height: 1.4; }
   .cand-chip { margin: 0; padding: 3px 8px; font-size: 12px; background: var(--chip-bg); color: var(--chip-text); border: 1px solid var(--chip-border); border-radius: 12px; }
   .cand-chip:hover { background: var(--chip-hover); }
@@ -475,6 +479,7 @@
   speedSliderEl.addEventListener('input', function() {
     updateSpeedLabel();
     try { localStorage.setItem('jp_chat_speedSlider', speedSliderEl.value); } catch (e) {}
+    if (replayState.src) { try { replayState.src.playbackRate.value = currentRate(); } catch (e) {} }
   });
   updateSpeedLabel();
 
@@ -1165,10 +1170,25 @@
       if (raw) handleGrabFromLine(lineEl, raw, grabBtn);
     });
 
+    var btnCol = document.createElement('div');
+    btnCol.className = 'line-btns';
+    if (role === 'ai') {
+      var replayBtn = document.createElement('button');
+      replayBtn.type = 'button';
+      replayBtn.className = 'grab-btn replay-btn';
+      replayBtn.textContent = '🔁';
+      replayBtn.title = '重播這段語音';
+      replayBtn.style.display = 'none';
+      replayBtn.addEventListener('click', function() { toggleReplay(lineEl, replayBtn); });
+      btnCol.appendChild(replayBtn);
+    }
+    btnCol.appendChild(grabBtn);
+
     mainRow.appendChild(textSpan);
-    mainRow.appendChild(grabBtn);
+    mainRow.appendChild(btnCol);
     lineEl.appendChild(mainRow);
     logEl.appendChild(lineEl);
+    if (role === 'ai') adoptAudioForLine(lineEl);
 
     return { lineEl: lineEl, textSpan: textSpan };
   }
@@ -1250,6 +1270,129 @@
     return btoa(bin);
   }
 
+  // ======== 語音重播：把每一輪 AI 語音存在記憶體，泡泡上按「🔁」重聽 ========
+  var REPLAY_MAX_BYTES = 50 * 1024 * 1024;   // 記憶體上限，超過就自動丟掉最舊的
+  var replayTurns = [];          // 依時間排序的語音輪次
+  var replayBytes = 0;
+  var openAudioTurn = null;      // 正在接收語音的這一輪
+  var unattachedTurns = [];      // 已結束、但還沒有對應文字泡泡的語音
+  var replayState = { turn: null, src: null, btn: null };
+  var replayHold = false;        // 重播期間暫停傳送麥克風，避免喇叭聲被當成你在說話
+  var replayHoldTimer = null;
+
+  function attachTurnToLine(lineEl, turn) {
+    if (!lineEl || lineEl._replayTurn || turn.attachedLine || turn.dropped) return false;
+    lineEl._replayTurn = turn;
+    turn.attachedLine = lineEl;
+    var btn = lineEl.querySelector('.replay-btn');
+    if (btn) btn.style.display = '';
+    return true;
+  }
+  // 新的 AI 泡泡出現時，認領還沒有泡泡的語音
+  function adoptAudioForLine(lineEl) {
+    while (unattachedTurns.length) {
+      var t = unattachedTurns.shift();
+      if (attachTurnToLine(lineEl, t)) return;
+    }
+    if (openAudioTurn) attachTurnToLine(lineEl, openAudioTurn);
+  }
+  function recordTurnAudio(int16) {
+    if (!openAudioTurn) {
+      openAudioTurn = { chunks: [], bytes: 0, attachedLine: null, dropped: false };
+      replayTurns.push(openAudioTurn);
+      if (curEl && curRole === 'ai') attachTurnToLine(curEl, openAudioTurn);
+    }
+    openAudioTurn.chunks.push(int16);
+    openAudioTurn.bytes += int16.byteLength;
+    replayBytes += int16.byteLength;
+    trimReplayStore();
+  }
+  // 一輪語音結束（要在 finishTurn 之前呼叫，這時還找得到目前的 AI 泡泡）
+  function closeAudioTurn() {
+    if (!openAudioTurn) return;
+    var t = openAudioTurn;
+    openAudioTurn = null;
+    if (t.dropped) return;
+    if (!t.attachedLine && !(curEl && curRole === 'ai' && attachTurnToLine(curEl, t))) unattachedTurns.push(t);
+  }
+  function trimReplayStore() {
+    while (replayBytes > REPLAY_MAX_BYTES && replayTurns.length > 1) {
+      var old = replayTurns.shift();
+      replayBytes -= old.bytes;
+      old.chunks = [];
+      old.dropped = true;
+      var u = unattachedTurns.indexOf(old);
+      if (u >= 0) unattachedTurns.splice(u, 1);
+      if (replayState.turn === old) stopReplay();
+      if (old.attachedLine) {
+        var b = old.attachedLine.querySelector('.replay-btn');
+        if (b) { b.disabled = true; b.title = '語音已超過保存上限，無法重播'; }
+      }
+    }
+  }
+
+  function sendAudioStreamEnd() {
+    if (ws && ws.readyState === WebSocket.OPEN && setupDone) {
+      try { ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } })); } catch (e) {}
+    }
+  }
+  function releaseReplayHold() {
+    clearTimeout(replayHoldTimer);
+    replayHoldTimer = setTimeout(function() { replayHold = false; }, 400);   // 多等一下，讓餘音散掉
+  }
+  function stopReplay() {
+    var src = replayState.src, btn = replayState.btn;
+    replayState = { turn: null, src: null, btn: null };
+    if (src) { src.onended = null; try { src.stop(); } catch (e) {} }
+    if (btn) btn.textContent = '🔁';
+    if (replayHold) releaseReplayHold();
+  }
+  function toggleReplay(lineEl, btn) {
+    var turn = lineEl._replayTurn;
+    if (!turn || turn.dropped || !turn.chunks.length) return;
+    if (replayState.btn === btn) { stopReplay(); return; }          // 播放中再按一次 = 停止
+    if (replayState.src) stopReplay();
+    if (activeSources.length || audioQueue.length) {
+      addSys('AI 正在說話，請等它說完再重播');
+      return;
+    }
+    if (!playContext || playContext.state === 'closed') {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      playContext = new AC({ sampleRate: 24000 });
+      playTime = playContext.currentTime;
+    }
+    if (playContext.state === 'suspended') playContext.resume();
+
+    var total = 0, i, j;
+    for (i = 0; i < turn.chunks.length; i++) total += turn.chunks[i].length;
+    var f32 = new Float32Array(total), off = 0;
+    for (i = 0; i < turn.chunks.length; i++) {
+      var c = turn.chunks[i];
+      for (j = 0; j < c.length; j++) f32[off + j] = c[j] / 32768;
+      off += c.length;
+    }
+    var buf = playContext.createBuffer(1, total, 24000);
+    buf.copyToChannel(f32, 0);
+    var src = playContext.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = currentRate();
+    src.connect(playContext.destination);
+
+    replayHold = true;
+    clearTimeout(replayHoldTimer);
+    sendAudioStreamEnd();
+    src.onended = function() {
+      if (replayState.src !== src) return;
+      replayState = { turn: null, src: null, btn: null };
+      btn.textContent = '🔁';
+      releaseReplayHold();
+    };
+    replayState = { turn: turn, src: src, btn: btn };
+    btn.textContent = '⏹';
+    src.start();
+  }
+  // ======== 語音重播 結束 ========
+
   function playPcm(b64) {
     if (!playContext || playContext.state === 'closed') {
       var AC = window.AudioContext || window.webkitAudioContext;
@@ -1260,7 +1403,9 @@
     recvAudio++;
     updateCounters();
 
+    if (replayState.src) stopReplay();   // 即時語音優先，重播讓路
     var int16 = new Int16Array(b64ToBuf(b64));
+    recordTurnAudio(int16);
     var f32 = new Float32Array(int16.length);
     for (var i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768;
 
@@ -1420,7 +1565,7 @@
       micProcessor = micContext.createScriptProcessor(4096, 1, 1);
       micProcessor.onaudioprocess = function(e) {
         if (!ws || ws.readyState !== WebSocket.OPEN || !setupDone || reconnecting || !activeSession) return;
-        if (micMuted) { setMeter(0); return; }
+        if (micMuted || replayHold) { setMeter(0); return; }
         var ch = e.inputBuffer.getChannelData(0);
         var sum = 0;
         for (var i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
@@ -1482,6 +1627,8 @@
     }
     audioQueue = [];
     stopSched();
+    stopReplay();
+    closeAudioTurn();
     if (playContext && playContext.state !== 'closed') {
       try { playContext.close(); } catch (e) {}
       playContext = null;
@@ -1579,6 +1726,7 @@
         if (msg.serverContent) {
           if (msg.serverContent.interrupted) {
             stopPlayback();
+            closeAudioTurn();
             finishTurn();
             addSys('（AI 被打斷）');
           }
@@ -1597,6 +1745,7 @@
             appendTurn('ai', msg.serverContent.outputTranscription.text);
           }
           if (msg.serverContent.turnComplete) {
+            closeAudioTurn();
             finishTurn();
           }
         }
@@ -1618,6 +1767,7 @@
 
     sock.onclose = function(e) {
       if (ws !== sock) return;
+      closeAudioTurn();
       ws = null;
       var wasSetupDone = setupDone;
       setupDone = false;
