@@ -136,6 +136,12 @@
   .vocab-detail textarea { min-height: 54px; }
   .vocab-actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
   #mobileVocabToggle { display: none; width: 100%; text-align: left; background: var(--card); color: var(--text); border: 1px solid var(--toggle-border); margin: 0 0 12px 0; padding: 10px 14px; }
+  .speed-row { margin-top: 14px; }
+  .speed-row label { display: flex; justify-content: space-between; align-items: center; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
+  .speed-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; margin: 4px 0 0; padding: 0; height: 32px; background: transparent; accent-color: #28a745; cursor: pointer; touch-action: pan-y; }
+  .speed-marks { position: relative; display: flex; justify-content: space-between; font-size: 11px; color: var(--muted2); margin-top: -2px; padding: 0 6px; }
+  .speed-marks span:nth-child(2) { position: absolute; left: 66.7%; transform: translateX(-50%); }
   #muteBtn { background: var(--mute-bg); color: var(--text); }
   #muteBtn.muted { background: #ff3b30; color: #fff; }
 
@@ -152,6 +158,7 @@
     #log { height: 52vh; height: 52dvh; min-height: 260px; max-height: 520px; font-size: 16px; }
     /* 觸控友善：按鈕至少 44px 高；輸入框 16px 以避免 iOS 對焦時自動放大 */
     button { min-height: 44px; }
+    input[type="range"] { height: 44px; }
     .btn-sm { min-height: 38px; padding: 6px 12px; }
     input[type="password"], input[type="text"], select, textarea,
     .vocab-add input, .vocab-detail input, .vocab-detail textarea { font-size: 16px; }
@@ -217,18 +224,35 @@
                 <option value="Orus">Orus（男聲，沉穩）</option>
               </select>
             </div>
+          </div>
+
+          <label>Live 語音模型（只能選支援即時語音的模型）</label>
+          <select id="modelName">
+            <option value="models/gemini-3.8-live" selected>gemini-3.8-live（推薦，最新）</option>
+            <option value="models/gemini-3.1-flash-live-preview">gemini-3.1-flash-live-preview（舊版）</option>
+          </select>
+
+          <div class="row-2">
             <div>
-              <label>語速</label>
-              <select id="paceSelect">
-                <option value="slow" selected>偏慢</option>
-                <option value="slower">慢速</option>
-                <option value="very_slow">非常慢</option>
+              <label>詞條生成模型</label>
+              <select id="flashModel">
+                <option value="gemini-3.5-flash-lite" selected>3.5 Flash-Lite（推薦：快、省）</option>
+                <option value="gemini-3.1-flash-lite">3.1 Flash-Lite</option>
+                <option value="gemini-3.8-flash">3.8 Flash（較聰明、較慢）</option>
+                <option value="gemini-3.5-flash">3.5 Flash</option>
+              </select>
+            </div>
+            <div>
+              <label>詞條生成使用的 Key</label>
+              <select id="flashKeySel">
+                <option value="auto" selected>自動（依序輪替）</option>
+                <option value="1">只用 Key 1</option>
+                <option value="2">只用 Key 2</option>
+                <option value="3">只用 Key 3</option>
               </select>
             </div>
           </div>
-
-          <label>Live 語音模型</label>
-          <input type="text" id="modelName" value="models/gemini-3.8-live">
+          <div class="hint">語音對話與詞條生成的用量是分開的。免費額度以「專案」為單位計算，指定不同的 Key 要來自不同專案，才有分流的效果。</div>
 
           <div class="row-2">
             <div>
@@ -315,6 +339,12 @@
         <button id="stopBtn" type="button">結束對話</button>
         <button id="testMicBtn" type="button">測試麥克風</button>
         <button id="muteBtn" type="button">🎙️ 麥克風：開啟</button>
+      </div>
+
+      <div class="speed-row">
+        <label for="speedSlider"><span>🔊 語速（播放速度）</span><b id="speedLabel">0.85×</b></label>
+        <input type="range" id="speedSlider" min="0.6" max="1.2" step="0.05" value="0.85">
+        <div class="speed-marks"><span>慢 0.6×</span><span>正常 1×</span><span>快 1.2×</span></div>
       </div>
 
       <div id="meterWrap"><div id="meterBar"></div></div>
@@ -409,7 +439,7 @@
     mobileToggleArrow.textContent = collapsed ? '展開 ▼' : '收合 ▲';
   });
 
-  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'paceSelect', 'modelName', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl'];
+  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl'];
   function loadSavedSettings() {
     persistIds.forEach(function(id) {
       var val = localStorage.getItem('jp_chat_' + id);
@@ -432,6 +462,21 @@
     localStorage.setItem('jp_chat_enableAutoVocab', String(this.checked));
   });
   loadSavedSettings();
+
+  // 下拉選單如果存到的是已不存在的選項（例如舊版自訂的模型名稱），就改回第一個選項
+  ['modelName', 'flashModel', 'flashKeySel', 'voiceSelect'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el.selectedIndex < 0) el.selectedIndex = 0;
+  });
+  // 語速拉桿：拉動時立刻存檔並更新數字（播放端每一小段都會讀取最新數值）
+  var speedSliderEl = document.getElementById('speedSlider');
+  var speedLabelEl = document.getElementById('speedLabel');
+  function updateSpeedLabel() { speedLabelEl.textContent = parseFloat(speedSliderEl.value).toFixed(2) + '×'; }
+  speedSliderEl.addEventListener('input', function() {
+    updateSpeedLabel();
+    try { localStorage.setItem('jp_chat_speedSlider', speedSliderEl.value); } catch (e) {}
+  });
+  updateSpeedLabel();
 
   // 診斷用：網址後面加上 ?safe=1 會停用振假名與雲端同步，用來判斷卡頓是不是它們造成的
   var SAFE_MODE = /[?&]safe=1/.test(location.search);
@@ -775,7 +820,7 @@
   }
 
   // 詞條生成用的文字模型：依序嘗試，遇到「模型已下架／找不到」會自動換下一個
-  var FLASH_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+  var FLASH_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.5-flash'];
   var flashModelOk = null; // 記住成功過的模型，下次優先用
   var FLASH_TIMEOUT_MS = 25000; // 單次請求最多等 25 秒，超過就換下一個模型
 
@@ -806,11 +851,17 @@
   function callFlashJson(promptText) {
     var keys = collectKeys();
     if (keys.length === 0) return Promise.reject(new Error('請先在設定區填入至少一組 API Key'));
-
-    var models = FLASH_MODELS.slice();
-    if (flashModelOk) {
-      models = [flashModelOk].concat(models.filter(function(m) { return m !== flashModelOk; }));
+    // 指定只用某一組 Key：不會偷偷改用其他組，避免把語音對話的額度用掉
+    var pickKey = document.getElementById('flashKeySel').value;
+    if (pickKey !== 'auto') {
+      var wantLabel = 'Key ' + pickKey;
+      keys = keys.filter(function(k) { return k.label === wantLabel; });
+      if (keys.length === 0) return Promise.reject(new Error('你指定詞條生成只用 Key ' + pickKey + '，但這一格還沒填'));
     }
+
+    // 設定區選的模型排第一，其餘當備援（選的模型被下架或找不到時才會用到）
+    var chosenModel = document.getElementById('flashModel').value;
+    var models = [chosenModel].concat(FLASH_MODELS.filter(function(m) { return m !== chosenModel; }));
     var errors = [];
     var badKeys = {};
 
@@ -1178,11 +1229,7 @@
 
   function getPrompt(withHistory) {
     var base = document.getElementById('sysPrompt').value.trim();
-    var pace = document.getElementById('paceSelect').value;
-    var paceText = '\n普段より少しゆっくり、はっきり聞き取りやすく話してください。';
-    if (pace === 'slower') paceText = '\nかなりゆっくり、一語一語をはっきり区切りながら話してください。';
-    if (pace === 'very_slow') paceText = '\nとてもゆっくり、短い文でゆっくり話してください。';
-    var out = base + paceText;
+    var out = base;
     if (withHistory && historyList.length > 0) {
       out += '\n直前の会話（別の接続から引き継いだ履歴です。続きから自然に会話してください）:\n' + historyList.join('\n');
     }
@@ -1219,9 +1266,24 @@
 
     var audioBuf = playContext.createBuffer(1, f32.length, 24000);
     audioBuf.copyToChannel(f32, 0);
+    audioQueue.push(audioBuf);
+    schedulePlayback();
+  }
 
+  // 收到的語音先放進佇列，只提前排程約 0.3 秒，這樣拉動語速拉桿時能很快反映出來
+  var audioQueue = [];
+  var schedTimer = null;
+  var activeSources = [];
+
+  function currentRate() {
+    var r = parseFloat(document.getElementById('speedSlider').value);
+    return (r >= 0.5 && r <= 1.5) ? r : 1;
+  }
+  function stopSched() { if (schedTimer) { clearInterval(schedTimer); schedTimer = null; } }
+  function startChunk(buf, rate) {
     var src = playContext.createBufferSource();
-    src.buffer = audioBuf;
+    src.buffer = buf;
+    src.playbackRate.value = rate;
     src.connect(playContext.destination);
     activeSources.push(src);
     src.onended = function() {
@@ -1231,12 +1293,27 @@
     var now = playContext.currentTime;
     if (playTime < now) playTime = now;
     src.start(playTime);
-    playTime += audioBuf.duration;
+    playTime += buf.duration / rate;
+  }
+  function schedulePlayback() {
+    if (!playContext || playContext.state === 'closed') { audioQueue = []; stopSched(); return; }
+    var rate = currentRate();
+    // 分頁在背景（例如手機鎖屏）時計時器會被瀏覽器拖慢，所以改成一次全部排好，避免斷斷續續
+    var lookahead = document.hidden ? 1e9 : 0.3;
+    while (audioQueue.length && (playTime - playContext.currentTime) < lookahead) {
+      startChunk(audioQueue.shift(), rate);
+    }
+    if (audioQueue.length) {
+      if (!schedTimer) schedTimer = setInterval(schedulePlayback, 50);
+    } else {
+      stopSched();
+    }
   }
 
   // 使用者打斷時：清掉瀏覽器裡已排隊、還沒播完的 AI 語音
-  var activeSources = [];
   function stopPlayback() {
+    audioQueue = [];
+    stopSched();
     var list = activeSources.slice();
     activeSources = [];
     for (var i = 0; i < list.length; i++) {
@@ -1403,6 +1480,8 @@
       micStream.getTracks().forEach(function(t) { t.stop(); });
       micStream = null;
     }
+    audioQueue = [];
+    stopSched();
     if (playContext && playContext.state !== 'closed') {
       try { playContext.close(); } catch (e) {}
       playContext = null;
