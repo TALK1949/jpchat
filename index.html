@@ -68,7 +68,7 @@
   .card { background: var(--card); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px; overflow-wrap: anywhere; }
   label { display: block; font-size: 13px; color: var(--muted); margin-top: 10px; }
   label:first-child { margin-top: 0; }
-  input[type="password"], input[type="text"], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; margin-top: 4px; background: var(--input-bg); color: var(--text); font-family: inherit; }
+  input[type="password"], input[type="text"], input[type="datetime-local"], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; margin-top: 4px; background: var(--input-bg); color: var(--text); font-family: inherit; }
   input::placeholder, textarea::placeholder { color: var(--muted2); }
   textarea { min-height: 100px; resize: vertical; }
   .row-2 { display: flex; gap: 10px; }
@@ -164,9 +164,9 @@
     button { min-height: 44px; }
     input[type="range"] { height: 44px; }
     .btn-sm { min-height: 38px; padding: 6px 12px; }
-    input[type="password"], input[type="text"], select, textarea,
+    input[type="password"], input[type="text"], input[type="datetime-local"], select, textarea,
     .vocab-add input, .vocab-detail input, .vocab-detail textarea { font-size: 16px; }
-    input[type="password"], input[type="text"], select { min-height: 44px; }
+    input[type="password"], input[type="text"], input[type="datetime-local"], select { min-height: 44px; }
     .check-row { font-size: 14px; margin-top: 12px; align-items: flex-start; }
     .check-row input { width: 20px; height: 20px; margin-top: 1px; }
     .grab-btn { min-height: 32px; padding: 4px 10px; font-size: 12px; }
@@ -349,6 +349,13 @@
               <button type="button" id="corePullBtn" class="btn-gray">⬇️ 從雲端讀取</button>
               <button type="button" id="coreClearBtn" class="btn-gray" style="grid-column:1 / -1;">🗑 清除筆記</button>
             </div>
+            <details class="backfill" style="margin-top:10px;">
+              <summary style="cursor:pointer;font-size:13px;color:var(--muted);">📥 補記對話（忘記開記錄時，貼上對話文字）</summary>
+              <textarea id="backfillText" placeholder="貼上對話內容，或別的 AI 整理好的摘要都可以，不用標示誰說的…"></textarea>
+              <label>對話發生的時間（不填就是現在）</label>
+              <input type="datetime-local" id="backfillTime">
+              <button type="button" id="backfillBtn" class="btn-gray" style="margin-top:8px;width:100%;">整理並記錄為一筆事件</button>
+            </details>
             <div class="hint" id="memoryMsg">事件記錄會存在試算表的 Events 分頁，可直接在試算表裡查看或修改。</div>
           </div>
 
@@ -2167,6 +2174,34 @@
       .catch(function() { setCoreDirty(true); memMsg('本機已清除，但雲端清除失敗（沒有同步網址或網路問題）'); });
   });
 
+
+  // ---- 補記對話：貼上文字，整理成一筆事件 ----
+  var BACKFILL_MAX = 20000;
+  var backfillTextEl = document.getElementById('backfillText');
+  var backfillTimeEl = document.getElementById('backfillTime');
+  var backfillBtn = document.getElementById('backfillBtn');
+  backfillBtn.addEventListener('click', function() {
+    var text = backfillTextEl.value.trim();
+    if (!cloudCreds().url) { memMsg('請先在上方填入同步網址與密碼，補記的對話才存得進試算表'); return; }
+    if (text.length < 30) { memMsg('貼上的內容太短（至少 30 字），沒辦法整理'); return; }
+    var note = '';
+    if (text.length > BACKFILL_MAX) { text = text.slice(0, BACKFILL_MAX); note = '（內容超過 ' + BACKFILL_MAX + ' 字，只取前面的部分）'; }
+    var tv = backfillTimeEl.value;   // 例：2026-11-30T21:05
+    var timeStr = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(tv) ? tv.replace('T', ' ') : formatJst(Date.now());
+    var oldNote = coreNoteTa.value.trim();
+    backfillBtn.disabled = true;
+    memMsg('🧠 正在整理貼上的對話…' + note);
+    summarizePasted(text, oldNote).then(function(r) {
+      return commitSummary(r, oldNote, timeStr).then(function() {
+        backfillTextEl.value = '';
+        backfillTimeEl.value = '';
+        memMsg('✅ 已補記為一筆事件（' + timeStr + '）：' + r.event + note);
+      });
+    }).catch(function(e) {
+      memMsg('❌ 補記失敗：' + e.message + '（貼上的內容還在，可以再按一次）');
+    }).then(function() { backfillBtn.disabled = false; });
+  });
+
   // ---- 開始對話前：載入記憶 ----
   function buildMemoryText(core, recent, lastMonth) {
     var parts = [];
@@ -2289,19 +2324,15 @@
     try { return d.toLocaleString('sv-SE', { timeZone: 'Asia/Tokyo' }).slice(0, 16); } catch (e) { return ''; }
   }
 
-  function summarizeSession(transcript, oldNote) {
-    var ai = [], user = [];
-    transcript.forEach(function(x) { (x.r === 'a' ? ai : user).push(x.t); });
-    var lines = transcript.map(function(x) { return (x.r === 'a' ? '【AI】' : '【使用者】') + x.t; }).join('\n');
-    var prompt =
-      '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
-      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤，只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。\n' +
-      '請輸出：\n' +
-      '1. event：用繁體中文寫 1～2 句（80 字以內）的事件摘要，說明這次聊了什麼、學到或糾正了什麼；日文詞彙保留原文。\n' +
-      '2. keywords：5～10 個關鍵詞，必須同時包含日文與中文（日文含漢字、片假名，動詞用原形），以 AI 的發言為準。\n' +
-      '3. note：把「舊的核心筆記」與這次對話合併，輸出更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）：包含學習者的程度、常犯的錯誤、興趣與話題偏好、重要背景。刪除過時或次要的內容；沒有需要更新就原樣輸出舊筆記。\n' +
-      '嚴格輸出 JSON：{"event":"","keywords":[],"note":""}\n\n' +
-      '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n對話：\n' + lines;
+  var SUMMARY_SPEC =
+    '請輸出：\n' +
+    '1. event：用繁體中文寫 1～2 句（80 字以內）的事件摘要，說明這次聊了什麼、學到或糾正了什麼；日文詞彙保留原文。\n' +
+    '2. keywords：5～10 個關鍵詞，必須同時包含日文與中文（日文含漢字、片假名，動詞用原形）。\n' +
+    '3. note：把「舊的核心筆記」與這次對話合併，輸出更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）：包含學習者的程度、常犯的錯誤、興趣與話題偏好、重要背景。刪除過時或次要的內容；沒有需要更新就原樣輸出舊筆記。\n' +
+    '嚴格輸出 JSON：{"event":"","keywords":[],"note":""}\n\n';
+
+  // 呼叫輕量模型並整理成 {event, keywords, note}
+  function runSummary(prompt) {
     return callFlashJson(prompt).then(function(res) {
       var ev = res && typeof res.event === 'string' ? res.event.trim() : '';
       if (!ev) throw new Error('AI 沒有產生事件摘要');
@@ -2310,6 +2341,38 @@
       kws = kws.filter(function(k) { if (seen[k]) return false; seen[k] = true; return true; }).slice(0, 10);
       var note = res && typeof res.note === 'string' ? res.note.trim().slice(0, CORE_NOTE_MAX) : '';
       return { event: ev.slice(0, 300), keywords: kws, note: note };
+    });
+  }
+
+  function summarizeSession(transcript, oldNote) {
+    var lines = transcript.map(function(x) { return (x.r === 'a' ? '【AI】' : '【使用者】') + x.t; }).join('\n');
+    var prompt =
+      '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
+      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤，只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。關鍵詞以 AI 的發言為準。\n' +
+      SUMMARY_SPEC +
+      '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n對話：\n' + lines;
+    return runSummary(prompt);
+  }
+
+  function summarizePasted(text, oldNote) {
+    var prompt =
+      '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在練習日語口說。\n' +
+      '下面是學習者貼上的一段過去的對話內容（可能沒有標示說話者，也可能是別的 AI 整理過的摘要，格式不固定）。請把它當作一次已經發生過的對話來整理；如果內容像是語音辨識的結果，可能有錯字，不要把不通順的文字寫進摘要或關鍵詞。\n' +
+      SUMMARY_SPEC +
+      '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n貼上的內容：\n' + text;
+    return runSummary(prompt);
+  }
+
+  // 把整理結果寫進雲端：新增一筆事件，核心筆記有變就一併更新
+  function commitSummary(r, oldNote, timeStr) {
+    return cloudPost({ action: 'addEvent', summary: r.event, keywords: r.keywords, time: timeStr }).then(function(d) {
+      if (!d || !d.ok) throw new Error(d && d.error === 'Empty term' ? 'Apps Script 還是舊版' : (d && d.error ? d.error : '寫入失敗'));
+      if (r.note && r.note !== oldNote) {
+        setCoreNoteValue(r.note);
+        return cloudPost({ action: 'setConfig', key: 'coreNote', value: r.note }).then(function(d2) {
+          if (d2 && d2.ok) setCoreDirty(false); else setCoreDirty(true);
+        });
+      }
     });
   }
 
@@ -2323,15 +2386,7 @@
     memMsg('🧠 正在整理這次對話…');
     var oldNote = coreNoteTa.value.trim();
     return summarizeSession(p.transcript, oldNote).then(function(r) {
-      return cloudPost({ action: 'addEvent', summary: r.event, keywords: r.keywords, time: formatJst(p.ts) }).then(function(d) {
-        if (!d || !d.ok) throw new Error(d && d.error === 'Empty term' ? 'Apps Script 還是舊版' : (d && d.error ? d.error : '寫入失敗'));
-        if (r.note && r.note !== oldNote) {
-          setCoreNoteValue(r.note);
-          return cloudPost({ action: 'setConfig', key: 'coreNote', value: r.note }).then(function(d2) {
-            if (d2 && d2.ok) setCoreDirty(false); else setCoreDirty(true);
-          });
-        }
-      }).then(function() {
+      return commitSummary(r, oldNote, formatJst(p.ts)).then(function() {
         clearPending();
         memMsg('✅ 已記錄這次對話：' + r.event);
       });
