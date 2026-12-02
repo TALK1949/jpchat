@@ -347,7 +347,8 @@
             <div class="btn-grid" style="margin-top:8px;">
               <button type="button" id="coreSaveBtn" class="btn-gray">☁️ 儲存到雲端</button>
               <button type="button" id="corePullBtn" class="btn-gray">⬇️ 從雲端讀取</button>
-              <button type="button" id="coreClearBtn" class="btn-gray" style="grid-column:1 / -1;">🗑 清除筆記</button>
+              <button type="button" id="coreTrimBtn" class="btn-gray">✂️ 精簡筆記</button>
+              <button type="button" id="coreClearBtn" class="btn-gray">🗑 清除筆記</button>
             </div>
             <details class="backfill" style="margin-top:10px;">
               <summary style="cursor:pointer;font-size:13px;color:var(--muted);">📥 補記對話（忘記開記錄時，貼上對話文字）</summary>
@@ -2043,7 +2044,7 @@
 
   var CORE_DIRTY_KEY = 'jp_chat_coreNoteDirty';
   var PENDING_KEY = 'jp_chat_memPending';
-  var CORE_NOTE_MAX = 600;
+  var CORE_NOTE_MAX = 400;
   var TRANSCRIPT_MAX = 12000;
   var sessionMemoryText = '';
   var sessionToolEnabled = false;
@@ -2164,6 +2165,31 @@
       setCoreDirty(false);
       memMsg('✅ 已套用雲端的核心筆記（更新時間：' + entry.updatedAt + '）');
     }).catch(function(e) { memMsg('❌ 讀取失敗：' + e.message); });
+  });
+
+  // 精簡核心筆記：刪掉空泛、重複背景的句子（不會自動上傳，請先檢查）
+  var coreTrimBtn = document.getElementById('coreTrimBtn');
+  coreTrimBtn.addEventListener('click', function() {
+    var old = coreNoteTa.value.trim();
+    if (!old) { memMsg('核心筆記是空的，沒有可以精簡的內容'); return; }
+    coreTrimBtn.disabled = true;
+    memMsg('✂️ 精簡中…');
+    var prompt =
+      '下面是一份日語學習者的「核心筆記」。請依規則精簡改寫：\n' +
+      '- 刪除空泛、不具體的句子（例如「喜歡動漫」「具備基礎日語能力」「學習認真」）。\n' +
+      '- 刪除與下面「已知背景」重複的內容（身分、學校、興趣、程度、目標等）。\n' +
+      '- 只保留具體、對下次對話有幫助的觀察：常見錯誤（附例子）、不熟的詞彙或文法、適合的教學方式。\n' +
+      '- 中日文以外的文字（英文、韓文等）視為語音辨識錯誤；若筆記中有據此推論的內容（例如「會夾雜英文、韓文思考」），請刪除。\n' +
+      '- 使用繁體中文簡短條列，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字；不要新增筆記裡沒有的資訊。\n' +
+      '嚴格輸出 JSON：{"note":""}\n\n已知背景：\n' + sysKnownText() + '\n\n核心筆記：\n' + old;
+    callFlashJson(prompt).then(function(res) {
+      var n = res && typeof res.note === 'string' ? stripOtherScripts(res.note).slice(0, CORE_NOTE_MAX) : '';
+      if (!n || n.length >= old.length) { memMsg('沒有得到更精簡的結果，已保留原本的筆記'); return; }
+      setCoreNoteValue(n);
+      setCoreDirty(true);
+      memMsg('✅ 已精簡（' + old.length + ' 字 → ' + n.length + ' 字）。請檢查內容，滿意再按「儲存到雲端」；不滿意可按「從雲端讀取」還原');
+    }).catch(function(e) { memMsg('❌ 精簡失敗：' + e.message); })
+      .then(function() { coreTrimBtn.disabled = false; });
   });
   coreClearBtn.addEventListener('click', function() {
     if (!coreNoteTa.value.trim()) { memMsg('核心筆記本來就是空的'); return; }
@@ -2324,32 +2350,61 @@
     try { return d.toLocaleString('sv-SE', { timeZone: 'Asia/Tokyo' }).slice(0, 16); } catch (e) { return ''; }
   }
 
+  // 中日文以外的文字（英文、韓文…）一律當成語音辨識錯誤
+  var FOREIGN_RE = /[A-Za-z\uff21-\uff3a\uff41-\uff5a\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f\u0590-\u05ff\u0370-\u03ff]+/g;
+  var HANGUL_ETC_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f\u0590-\u05ff\u0370-\u03ff]/;
+  var JA_ZH_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+  // 使用者的發言：把中日文以外的文字整段拿掉，剩下太少就整句丟掉
+  function cleanUserText(t) {
+    var c = String(t).replace(FOREIGN_RE, ' ').replace(/\s{2,}/g, ' ').trim();
+    var n = (c.match(JA_ZH_RE) || []).length;
+    return n >= 2 ? c : '';
+  }
+  // 關鍵詞：必須含日文或中文，且不能含韓文等其他文字
+  function cleanKeyword(k) {
+    k = String(k).trim();
+    if (!k || HANGUL_ETC_RE.test(k)) return '';
+    return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(k) ? k : '';
+  }
+  function stripOtherScripts(t) { return String(t).replace(new RegExp(HANGUL_ETC_RE.source, 'g'), '').replace(/\s{2,}/g, ' ').trim(); }
+  function sysKnownText() { return String(document.getElementById('sysPrompt').value || '').slice(0, 3000); }
+
   var SUMMARY_SPEC =
+    '語言規則：這位學習者只會說中文和日語。內容中出現的其他語言文字（英文、韓文等）一律視為語音辨識錯誤，要忽略，不可當作事實寫進摘要、關鍵詞或筆記，也不要推論學習者會說那些語言。\n' +
     '請輸出：\n' +
-    '1. event：用繁體中文寫 1～2 句（80 字以內）的事件摘要，說明這次聊了什麼、學到或糾正了什麼；日文詞彙保留原文。\n' +
-    '2. keywords：5～10 個關鍵詞，必須同時包含日文與中文（日文含漢字、片假名，動詞用原形）。\n' +
-    '3. note：把「舊的核心筆記」與這次對話合併，輸出更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）：包含學習者的程度、常犯的錯誤、興趣與話題偏好、重要背景。刪除過時或次要的內容；沒有需要更新就原樣輸出舊筆記。\n' +
-    '嚴格輸出 JSON：{"event":"","keywords":[],"note":""}\n\n';
+    '1. event：用繁體中文寫 1～2 句（70 字以內）的事件摘要，只寫具體內容：聊了什麼主題、解釋或學了哪些詞彙／文法、糾正了哪些錯誤。不要寫「學習認真」這類空泛評語。日文詞彙保留原文。\n' +
+    '2. keywords：5～10 個關鍵詞，必須同時包含日文與中文（日文含漢字、片假名，動詞用原形）。只能是日文或中文，不要出現英文、韓文或其他語言。\n' +
+    '3. note：更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）。核心筆記只記「學習者的具體學習狀況」，用簡短條列，例如：\n' +
+    '   ・常見錯誤：…（附一個具體例子）\n   ・不熟的詞彙／文法：…\n   ・適合的教學方式：…\n' +
+    '   嚴格規定：\n' +
+    '   - 學習者的背景（身分、學校、興趣、程度、目標等），以及下面「已知背景」裡已經有的內容，一律不要寫進來；舊筆記裡若有這類重複或空泛的句子（例如「喜歡動漫」「具備基礎日語能力」），請刪除。\n' +
+    '   - 只保留具體、對下次對話有幫助的觀察；沒有新的具體發現，就原樣輸出舊筆記，不要為了湊字數而改寫或擴寫。\n' +
+    '嚴格輸出 JSON：{"event":"","keywords":[],"note":""}\n\n' +
+    '已知背景（AI 已經知道這些，不要重複寫進核心筆記）：\n' + '__KNOWN__' + '\n\n';
 
   // 呼叫輕量模型並整理成 {event, keywords, note}
   function runSummary(prompt) {
     return callFlashJson(prompt).then(function(res) {
-      var ev = res && typeof res.event === 'string' ? res.event.trim() : '';
+      var ev = res && typeof res.event === 'string' ? stripOtherScripts(res.event) : '';
       if (!ev) throw new Error('AI 沒有產生事件摘要');
-      var kws = (res.keywords && res.keywords.length ? res.keywords : []).map(function(k) { return String(k).trim(); }).filter(Boolean);
+      var kws = (res.keywords && res.keywords.length ? res.keywords : []).map(cleanKeyword).filter(Boolean);
       var seen = {};
       kws = kws.filter(function(k) { if (seen[k]) return false; seen[k] = true; return true; }).slice(0, 10);
-      var note = res && typeof res.note === 'string' ? res.note.trim().slice(0, CORE_NOTE_MAX) : '';
+      var note = res && typeof res.note === 'string' ? stripOtherScripts(res.note).slice(0, CORE_NOTE_MAX) : '';
       return { event: ev.slice(0, 300), keywords: kws, note: note };
     });
   }
 
   function summarizeSession(transcript, oldNote) {
-    var lines = transcript.map(function(x) { return (x.r === 'a' ? '【AI】' : '【使用者】') + x.t; }).join('\n');
+    var lines = transcript.map(function(x) {
+      if (x.r === 'a') return '【AI】' + x.t;
+      var c = cleanUserText(x.t);
+      return c ? '【使用者】' + c : '';
+    }).filter(Boolean).join('\n');
     var prompt =
       '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
-      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤，只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。關鍵詞以 AI 的發言為準。\n' +
-      SUMMARY_SPEC +
+      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤（中日文以外的文字已預先移除），只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。關鍵詞以 AI 的發言為準。\n' +
+      SUMMARY_SPEC.replace('__KNOWN__', sysKnownText()) +
       '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n對話：\n' + lines;
     return runSummary(prompt);
   }
@@ -2358,7 +2413,7 @@
     var prompt =
       '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在練習日語口說。\n' +
       '下面是學習者貼上的一段過去的對話內容（可能沒有標示說話者，也可能是別的 AI 整理過的摘要，格式不固定）。請把它當作一次已經發生過的對話來整理；如果內容像是語音辨識的結果，可能有錯字，不要把不通順的文字寫進摘要或關鍵詞。\n' +
-      SUMMARY_SPEC +
+      SUMMARY_SPEC.replace('__KNOWN__', sysKnownText()) +
       '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n貼上的內容：\n' + text;
     return runSummary(prompt);
   }
