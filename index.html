@@ -775,6 +775,7 @@
       }
     }
     var item = { term: cleanTerm, meaning: meaning, note: note, updatedAt: now };
+    noteSessionWord(cleanTerm, meaning);
     if (idx >= 0) {
       vocabItems[idx] = item;
       if (announceInChat) addSys('📖 已更新單詞解釋：' + cleanTerm);
@@ -2049,6 +2050,7 @@
   var sessionMemoryText = '';
   var sessionToolEnabled = false;
   var sessionTranscript = [];
+  var sessionWords = [];          // 這次對話你按「＋收錄」存下的真實單字（不讓 AI 猜）
   var sessionRecording = false;
   var pendingTools = {};
   var memProcessing = false;
@@ -2178,7 +2180,8 @@
       '下面是一份日語學習者的「核心筆記」。請依規則精簡改寫：\n' +
       '- 刪除空泛、不具體的句子（例如「喜歡動漫」「具備基礎日語能力」「學習認真」）。\n' +
       '- 刪除與下面「已知背景」重複的內容（身分、學校、興趣、程度、目標等）。\n' +
-      '- 只保留具體、對下次對話有幫助的觀察：常見錯誤（附例子）、不熟的詞彙或文法、適合的教學方式。\n' +
+      '- 只保留長期有用、而且已知背景裡沒有的資訊：近況與目標、正在進行的長期創作或計畫（簡述設定）、明確的學習偏好；學習上的觀察只留有明確依據的。\n' +
+      '- 由語音辨識亂碼推論出的「學習者的錯誤」（例如把斷句不通順的片段當成文法錯誤）請刪除。\n' +
       '- 中日文以外的文字（英文、韓文等）視為語音辨識錯誤；若筆記中有據此推論的內容（例如「會夾雜英文、韓文思考」），請刪除。\n' +
       '- 使用繁體中文簡短條列，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字；不要新增筆記裡沒有的資訊。\n' +
       '嚴格輸出 JSON：{"note":""}\n\n已知背景：\n' + sysKnownText() + '\n\n核心筆記：\n' + old;
@@ -2218,10 +2221,10 @@
     backfillBtn.disabled = true;
     memMsg('🧠 正在整理貼上的對話…' + note);
     summarizePasted(text, oldNote).then(function(r) {
-      return commitSummary(r, oldNote, timeStr).then(function() {
+      return commitSummary(r, oldNote, timeStr, []).then(function() {
         backfillTextEl.value = '';
         backfillTimeEl.value = '';
-        memMsg('✅ 已補記為一筆事件（' + timeStr + '）：' + r.event + note);
+        memMsg('✅ 已補記 ' + r.events.length + ' 筆事件（' + timeStr + '）：' + r.events.map(function(e) { return e.title; }).join('、') + note);
       });
     }).catch(function(e) {
       memMsg('❌ 補記失敗：' + e.message + '（貼上的內容還在，可以再按一次）');
@@ -2234,7 +2237,7 @@
     if (core) parts.push('■ 基本メモ（学習者について）:\n' + core);
     if (lastMonth && lastMonth.value) parts.push('■ 先月（' + lastMonth.month + '）のまとめ:\n' + lastMonth.value);
     if (recent && recent.length) {
-      parts.push('■ 最近の会話の記録（新しい順）:\n' + recent.map(function(e) { return '・' + String(e.time).slice(5, 10) + ' ' + e.summary; }).join('\n'));
+      parts.push('■ 最近の会話の記録（新しい順・見出しのみ。詳しい内容は recall_memory で思い出せる）:\n' + recent.map(function(e) { return '・' + String(e.time).slice(5, 10) + ' ' + (e.title || String(e.summary).slice(0, 40)); }).join('\n'));
     }
     if (!parts.length) return '';
     return '【私との過去の会話の記憶】\n' + parts.join('\n\n') + '\nこの記憶は、会話の流れで自然に必要な時だけ使ってください。記録にないことは作らず、覚えていないことは正直に「覚えてないかも」と言ってください。';
@@ -2277,7 +2280,7 @@
       if (d === 'timeout' || !d || !d.ok) return give({ result: '記憶を検索できませんでした。覚えていないことにして自然に答えてください。', found: 0 });
       var items = d.items || [];
       if (!items.length) return give({ result: '該当する記録は見つかりませんでした。', found: 0 });
-      var text = items.map(function(e) { return '・' + String(e.time).slice(0, 10) + ' ' + String(e.summary).slice(0, 300); }).join('\n');
+      var text = items.map(function(e) { return '・' + String(e.time).slice(0, 10) + ' ' + (e.title ? e.title + '：' : '') + String(e.summary).slice(0, 400); }).join('\n');
       return give({ result: text, found: items.length });
     }).catch(function() { return give({ result: '記憶を検索できませんでした。覚えていないことにして自然に答えてください。', found: 0 }); });
   }
@@ -2321,7 +2324,7 @@
   function persistPending() {
     try {
       if (memoryNoRecordEl.checked) localStorage.removeItem(PENDING_KEY);
-      else localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: sessionTranscript, attempts: 0 }));
+      else localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: sessionTranscript, attempts: 0, words: sessionWords }));
     } catch (e) {}
   }
   function loadPending() {
@@ -2329,10 +2332,19 @@
   }
   function clearPending() { try { localStorage.removeItem(PENDING_KEY); } catch (e) {} }
 
+  function noteSessionWord(term, meaning) {
+    if (!sessionRecording || !term) return;
+    for (var i = 0; i < sessionWords.length; i++) { if (termOf(sessionWords[i]) === term) return; }
+    sessionWords.push(term + (meaning ? '（' + meaning + '）' : ''));
+    persistPending();
+  }
+
   function finalizeSessionMemory() {
     var tr = sessionTranscript;
+    var wds = sessionWords;
     var wasRecording = sessionRecording;
     sessionTranscript = [];
+    sessionWords = [];
     sessionRecording = false;
     var noRecord = memoryNoRecordEl.checked;
     memoryNoRecordEl.checked = false;
@@ -2341,7 +2353,7 @@
     tr.forEach(function(x) { if (x.r === 'a') aiChars += x.t.length; });
     if (noRecord) { clearPending(); memMsg('這次對話依你的設定沒有記錄'); return; }
     if (aiChars < 30) { clearPending(); return; }   // 太短，不值得記錄
-    try { localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: tr, attempts: 0 })); } catch (e) {}
+    try { localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: tr, attempts: 0, words: wds })); } catch (e) {}
     processPending();
   }
 
@@ -2371,31 +2383,48 @@
 
   var SUMMARY_SPEC =
     '語言規則：這位學習者只會說中文和日語。內容中出現的其他語言文字（英文、韓文等）一律視為語音辨識錯誤，要忽略，不可當作事實寫進摘要、關鍵詞或筆記，也不要推論學習者會說那些語言。\n' +
+    '這份記憶要記的是「學習者說過什麼事」（近況、想法、計畫、創作內容、感受），不是學了哪些單字或文法。單字另外記錄，所以事件摘要和關鍵詞裡都不要出現學到的單字、文法或糾錯。\n' +
+    '還原學習者說了什麼的方法：【使用者】的發言來自語音辨識，常常亂碼、斷句錯誤，只能當參考；AI 的回應常常會複述學習者的意思（例如「なるほど、〜なんだね」「〜ってことか」）或追問細節，請優先採信這些複述與追問，來還原學習者真正想表達的內容；兩者衝突時以 AI 的複述為準。不可以把辨識亂碼當成學習者的文法錯誤。\n' +
     '請輸出：\n' +
-    '1. event：用繁體中文寫 1～2 句（70 字以內）的事件摘要，只寫具體內容：聊了什麼主題、解釋或學了哪些詞彙／文法、糾正了哪些錯誤。不要寫「學習認真」這類空泛評語。日文詞彙保留原文。\n' +
-    '2. keywords：5～10 個關鍵詞，必須同時包含日文與中文（日文含漢字、片假名，動詞用原形）。只能是日文或中文，不要出現英文、韓文或其他語言。\n' +
-    '3. note：更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）。核心筆記只記「學習者的具體學習狀況」，用簡短條列，例如：\n' +
-    '   ・常見錯誤：…（附一個具體例子）\n   ・不熟的詞彙／文法：…\n   ・適合的教學方式：…\n' +
-    '   嚴格規定：\n' +
-    '   - 學習者的背景（身分、學校、興趣、程度、目標等），以及下面「已知背景」裡已經有的內容，一律不要寫進來；舊筆記裡若有這類重複或空泛的句子（例如「喜歡動漫」「具備基礎日語能力」），請刪除。\n' +
-    '   - 只保留具體、對下次對話有幫助的觀察；沒有新的具體發現，就原樣輸出舊筆記，不要為了湊字數而改寫或擴寫。\n' +
-    '嚴格輸出 JSON：{"event":"","keywords":[],"note":""}\n\n' +
+    '1. events：1～3 筆，每筆是一個不同的話題（只聊了一個話題就只寫 1 筆）。每筆包含：\n' +
+    '   - title：一句話標題（30 字以內，繁體中文）。\n' +
+    '   - summary：150～250 字繁體中文，具體寫出學習者說了什麼：人物、情節、決定、想法、計畫、近況、感受；保留專有名詞與日文原詞；最後可補一句還沒聊完、下次可以接著聊的線索。不要寫「學習認真」「氣氛愉快」這類空泛評語，也不要寫學了什麼單字或糾正什麼文法。\n' +
+    '   - keywords：5～8 個「主題或事物」關鍵詞（人物、作品、地點、計畫、事件、主題），同一個概念寫日文與中文兩種說法（例：猫の王／貓王）。禁止放：學到的單字、文法用語，以及「勉強、日本語、会話、ストーリー、練習」這類太籠統的詞。想像幾個月後學習者說「你還記得我那個……的事嗎」，哪些詞能把這筆找出來，就寫哪些。\n' +
+    '2. note：更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）。只記「長期有用、而且已知背景裡沒有」的資訊：學習者的近況與目標、正在進行的長期創作或計畫（簡述設定）、明確的學習偏好；學習上的觀察只有在 AI 明確糾正過才寫。用簡短條列。不要重複「已知背景」；舊筆記裡空泛或重複的句子請刪除；沒有新資訊就原樣輸出舊筆記，不要為了湊字數而改寫。\n' +
+    '嚴格輸出 JSON：{"events":[{"title":"","summary":"","keywords":[]}],"note":""}\n\n' +
     '已知背景（AI 已經知道這些，不要重複寫進核心筆記）：\n' + '__KNOWN__' + '\n\n';
 
-  // 呼叫輕量模型並整理成 {event, keywords, note}
-  function runSummary(prompt) {
+  // 太籠統、沒有辨識力的關鍵詞
+  var GENERIC_KEYWORDS = ['勉強', '勉強する', '日本語', '日语', '日語', '会話', '對話', '对话', '話', 'ストーリー', '故事', '練習', '練習する', '単語', '文法', '學習', '学習', '語彙', '詞彙', '例文', '発音', '聊天', '話題', '話題'];
+  function termOf(entry) { return String(entry).replace(/（.*$/, '').trim(); }
+
+  // 呼叫輕量模型並整理成 {events:[{title,summary,keywords}], note}
+  function runSummary(prompt, excludeTerms) {
+    var banned = {};
+    GENERIC_KEYWORDS.forEach(function(g) { banned[g] = true; });
+    (excludeTerms || []).forEach(function(t) { if (t) banned[t] = true; });
     return callFlashJson(prompt).then(function(res) {
-      var ev = res && typeof res.event === 'string' ? stripOtherScripts(res.event) : '';
-      if (!ev) throw new Error('AI 沒有產生事件摘要');
-      var kws = (res.keywords && res.keywords.length ? res.keywords : []).map(cleanKeyword).filter(Boolean);
-      var seen = {};
-      kws = kws.filter(function(k) { if (seen[k]) return false; seen[k] = true; return true; }).slice(0, 10);
+      var list = res && Array.isArray(res.events) ? res.events : [];
+      if (!list.length && res && typeof res.event === 'string') list = [{ title: '', summary: res.event, keywords: res.keywords }];   // 相容舊格式
+      var events = list.slice(0, 3).map(function(e) {
+        var summary = stripOtherScripts(e && e.summary ? e.summary : '');
+        if (!summary) return null;
+        var title = stripOtherScripts(e.title || '') || summary.slice(0, 30);
+        var seen = {};
+        var kws = (Array.isArray(e.keywords) ? e.keywords : []).map(cleanKeyword).filter(function(k) {
+          if (!k || banned[k] || seen[k]) return false;
+          seen[k] = true;
+          return true;
+        }).slice(0, 8);
+        return { title: title.slice(0, 40), summary: summary.slice(0, 600), keywords: kws };
+      }).filter(Boolean);
+      if (!events.length) throw new Error('AI 沒有產生事件摘要');
       var note = res && typeof res.note === 'string' ? stripOtherScripts(res.note).slice(0, CORE_NOTE_MAX) : '';
-      return { event: ev.slice(0, 300), keywords: kws, note: note };
+      return { events: events, note: note };
     });
   }
 
-  function summarizeSession(transcript, oldNote) {
+  function summarizeSession(transcript, oldNote, words) {
     var lines = transcript.map(function(x) {
       if (x.r === 'a') return '【AI】' + x.t;
       var c = cleanUserText(x.t);
@@ -2403,10 +2432,10 @@
     }).filter(Boolean).join('\n');
     var prompt =
       '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
-      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤（中日文以外的文字已預先移除），只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。關鍵詞以 AI 的發言為準。\n' +
+      '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤（中日文以外的文字已預先移除），只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。\n' +
       SUMMARY_SPEC.replace('__KNOWN__', sysKnownText()) +
       '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n對話：\n' + lines;
-    return runSummary(prompt);
+    return runSummary(prompt, (words || []).map(termOf));
   }
 
   function summarizePasted(text, oldNote) {
@@ -2418,9 +2447,13 @@
     return runSummary(prompt);
   }
 
-  // 把整理結果寫進雲端：新增一筆事件，核心筆記有變就一併更新
-  function commitSummary(r, oldNote, timeStr) {
-    return cloudPost({ action: 'addEvent', summary: r.event, keywords: r.keywords, time: timeStr }).then(function(d) {
+  // 把整理結果寫進雲端：新增事件（一次寫入），核心筆記有變就一併更新
+  // 單字清單只放在第一筆事件的「學習單詞」欄
+  function commitSummary(r, oldNote, timeStr, words) {
+    var events = r.events.map(function(e, i) {
+      return { time: timeStr, title: e.title, summary: e.summary, keywords: e.keywords, words: i === 0 ? (words || []) : [] };
+    });
+    return cloudPost({ action: 'addEvents', events: events }).then(function(d) {
       if (!d || !d.ok) throw new Error(d && d.error === 'Empty term' ? 'Apps Script 還是舊版' : (d && d.error ? d.error : '寫入失敗'));
       if (r.note && r.note !== oldNote) {
         setCoreNoteValue(r.note);
@@ -2440,10 +2473,11 @@
     memProcessing = true;
     memMsg('🧠 正在整理這次對話…');
     var oldNote = coreNoteTa.value.trim();
-    return summarizeSession(p.transcript, oldNote).then(function(r) {
-      return commitSummary(r, oldNote, formatJst(p.ts)).then(function() {
+    var words = Array.isArray(p.words) ? p.words : [];
+    return summarizeSession(p.transcript, oldNote, words).then(function(r) {
+      return commitSummary(r, oldNote, formatJst(p.ts), words).then(function() {
         clearPending();
-        memMsg('✅ 已記錄這次對話：' + r.event);
+        memMsg('✅ 已記錄這次對話（' + r.events.length + ' 筆）：' + r.events.map(function(e) { return e.title; }).join('、'));
       });
     }).catch(function(e) {
       var cur = loadPending();
@@ -2464,8 +2498,8 @@
       chain = chain.then(function() {
         return cloudQuery({ type: 'events', month: m }).then(function(d) {
           if (!d || !d.ok || !d.items || !d.items.length) return;
-          var list = d.items.map(function(e) { return '・' + e.time + ' ' + e.summary; }).join('\n');
-          var prompt = '以下是學習者在 ' + m + ' 這個月的日語會話事件記錄。請整理成一段 200 字以內的繁體中文「月摘要」：這個月主要聊了什麼、學了哪些重要單字或文法、常犯的錯誤、進步或需要加強的地方。日文詞彙保留原文。\n嚴格輸出 JSON：{"summary":""}\n\n事件記錄：\n' + list;
+          var list = d.items.slice(-60).map(function(e) { return '・' + String(e.time).slice(0, 10) + ' ' + (e.title ? e.title + '：' : '') + String(e.summary).slice(0, 160); }).join('\n');
+          var prompt = '以下是學習者在 ' + m + ' 這個月的日語會話事件記錄。請整理成一段 200 字以內的繁體中文「月摘要」：這個月學習者主要聊了哪些話題、提到的重要近況、創作或計畫的進展、還有哪些話題沒聊完。保留專有名詞與日文原詞；不要列單字或文法，也不要寫空泛評語。\n嚴格輸出 JSON：{"summary":""}\n\n事件記錄：\n' + list;
           return callFlashJson(prompt).then(function(res) {
             var sm = res && typeof res.summary === 'string' ? res.summary.trim().slice(0, 400) : '';
             if (!sm) return;
@@ -2689,6 +2723,7 @@
     activeSession = true;
     reconnecting = false;
     sessionTranscript = [];
+    sessionWords = [];
     sessionRecording = (memoryModeEl.value !== 'off' && memoryRecordEl.checked);
     prepareMemory().then(function() {
       if (activeSession) openSocket(false, false);
