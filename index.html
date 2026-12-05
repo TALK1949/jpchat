@@ -140,6 +140,10 @@
   .vocab-detail textarea { min-height: 54px; }
   .vocab-actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
   #mobileVocabToggle { display: none; width: 100%; text-align: left; background: var(--card); color: var(--text); border: 1px solid var(--toggle-border); margin: 0 0 12px 0; padding: 10px 14px; }
+  .fix-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 13px; line-height: 1.6; }
+  .fix-item .fix-where { color: var(--muted); font-size: 12px; }
+  .fix-item del { background: rgba(220,53,69,0.18); text-decoration: line-through; padding: 0 2px; border-radius: 3px; }
+  .fix-item ins { background: rgba(40,167,69,0.22); text-decoration: none; padding: 0 2px; border-radius: 3px; }
   .speed-row { margin-top: 14px; }
   .speed-row label { display: flex; justify-content: space-between; align-items: center; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
   .speed-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -334,28 +338,28 @@
           </div>
           <div class="hint" id="promptSyncMsg">修改後按「儲存到雲端」，其他裝置開啟網頁時會自動讀回並套用（需先填寫同步網址與密碼）。</div>
           <div class="cfg-box" id="memoryBox">
-            <label>🧠 記憶（讓 AI 記得之前聊過的內容）</label>
-            <label>記憶模式</label>
+            <label>🧠 記憶（提到過去的事，AI 才會去查）</label>
             <select id="memoryMode">
-              <option value="off" selected>關閉（不讀取、不記錄）</option>
-              <option value="core">只帶核心筆記</option>
-              <option value="full">完整（核心＋近期＋可回想）</option>
+              <option value="off" selected>關閉（不查詢、不記錄）</option>
+              <option value="on">開啟（用到才查，不佔用開場額度）</option>
             </select>
             <label class="check-row"><input type="checkbox" id="memoryRecord" checked> 對話結束後自動整理並記錄（會用輕量模型呼叫一次）</label>
-            <label>核心筆記（可直接修改；每次對話結束後 AI 會自動更新）</label>
-            <textarea id="coreNote" placeholder="例如：日文程度約 N3；常搞混「は」和「が」；喜歡聊漫畫分鏡與動畫製作…"></textarea>
-            <div class="btn-grid" style="margin-top:8px;">
-              <button type="button" id="coreSaveBtn" class="btn-gray">☁️ 儲存到雲端</button>
-              <button type="button" id="corePullBtn" class="btn-gray">⬇️ 從雲端讀取</button>
-              <button type="button" id="coreTrimBtn" class="btn-gray">✂️ 精簡筆記</button>
-              <button type="button" id="coreClearBtn" class="btn-gray">🗑 清除筆記</button>
-            </div>
+            <div class="hint">開場不會載入任何記憶。你提到「前幾天聊的…」「那個貓的故事」「最近怎麼樣」時，AI 會用關鍵詞和日期去試算表查。</div>
             <details class="backfill" style="margin-top:10px;">
               <summary style="cursor:pointer;font-size:13px;color:var(--muted);">📥 補記對話（忘記開記錄時，貼上對話文字）</summary>
               <textarea id="backfillText" placeholder="貼上對話內容，或別的 AI 整理好的摘要都可以，不用標示誰說的…"></textarea>
               <label>對話發生的時間（不填就是現在）</label>
               <input type="datetime-local" id="backfillTime">
               <button type="button" id="backfillBtn" class="btn-gray" style="margin-top:8px;width:100%;">整理並記錄為一筆事件</button>
+            </details>
+            <div id="memFixBox" style="display:none;">
+              <label>🛠 記憶更正建議（確認後才會修改）</label>
+              <div id="memFixList"></div>
+            </div>
+            <details class="diag" style="margin-top:10px;">
+              <summary style="cursor:pointer;font-size:13px;color:var(--muted);">🔍 診斷記錄（最近一次整理，出問題時複製給我）</summary>
+              <textarea id="diagText" readonly rows="8" style="font-size:12px;"></textarea>
+              <button type="button" id="diagCopyBtn" class="btn-gray" style="margin-top:8px;width:100%;">複製診斷記錄</button>
             </details>
             <div class="hint" id="memoryMsg">事件記錄會存在試算表的 Events 分頁，可直接在試算表裡查看或修改。</div>
           </div>
@@ -472,7 +476,7 @@
     mobileToggleArrow.textContent = collapsed ? '展開 ▼' : '收合 ▲';
   });
 
-  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl', 'memoryMode', 'coreNote'];
+  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl', 'memoryMode'];
   function loadSavedSettings() {
     persistIds.forEach(function(id) {
       var val = localStorage.getItem('jp_chat_' + id);
@@ -1281,8 +1285,7 @@
   function getPrompt(withHistory) {
     var base = document.getElementById('sysPrompt').value.trim();
     var out = base;
-    if (sessionMemoryText) out += '\n\n' + sessionMemoryText;
-    if (sessionToolEnabled) out += '\n\n' + MEMORY_TOOL_PROMPT;
+    if (sessionToolEnabled) out += '\n\n' + memoryToolPrompt();
     if (withHistory && historyList.length > 0) {
       out += '\n直前の会話（別の接続から引き継いだ履歴です。続きから自然に会話してください）:\n' + historyList.join('\n');
     }
@@ -1830,7 +1833,7 @@
 
       if (!wasSetupDone && sessionToolEnabled && (e.code === 1011 || e.code === 1007 || (e.reason && /tool|function|declaration|schema|argument/i.test(e.reason)))) {
         sessionToolEnabled = false;
-        addSys('伺服器不接受「回想記憶」功能的設定（code: ' + e.code + '，原因：' + reasonText + '）。已自動關閉回想功能並重新連線（核心筆記與近期事件仍會帶入）');
+        addSys('伺服器不接受「回想記憶」功能的設定（code: ' + e.code + '，原因：' + reasonText + '）。已自動關閉回想功能並重新連線（這場對話仍會記錄，只是不能回想舊事）');
         reconnecting = true;
         reconnectTimer = setTimeout(function() {
           if (activeSession) openSocket(true, false);
@@ -2032,58 +2035,67 @@
   if (!SAFE_MODE) setTimeout(function() { pullPrompt(true); }, 900);
   // ======== System Prompt 雲端同步 結束 ========
 
-  // ======== 記憶：核心筆記、事件記錄、回想（函式呼叫） ========
+  // ======== 記憶：事件記錄＋「關鍵詞＋時間」回想（用到才查） ========
   var memoryModeEl = document.getElementById('memoryMode');
   var memoryRecordEl = document.getElementById('memoryRecord');
   var memoryNoRecordEl = document.getElementById('memoryNoRecord');
   var noRecordRowEl = document.getElementById('noRecordRow');
-  var coreNoteTa = document.getElementById('coreNote');
   var memoryMsgEl = document.getElementById('memoryMsg');
-  var coreSaveBtn = document.getElementById('coreSaveBtn');
-  var corePullBtn = document.getElementById('corePullBtn');
-  var coreClearBtn = document.getElementById('coreClearBtn');
 
-  var CORE_DIRTY_KEY = 'jp_chat_coreNoteDirty';
   var PENDING_KEY = 'jp_chat_memPending';
-  var CORE_NOTE_MAX = 400;
   var TRANSCRIPT_MAX = 12000;
-  var sessionMemoryText = '';
   var sessionToolEnabled = false;
+  var sessionToday = { iso: '', label: '' };
   var sessionTranscript = [];
   var sessionWords = [];          // 這次對話你按「＋收錄」存下的真實單字（不讓 AI 猜）
+  var sessionMem = { events: [] };   // 這場對話裡被 AI 回想過、可以被更正的事件
   var sessionRecording = false;
   var pendingTools = {};
   var memProcessing = false;
-  var memMonthBusy = false;
 
-  var MEMORY_TOOL_PROMPT =
-    '【記憶の使い方】\n' +
-    '・私が過去の会話に触れた時（「前に話した」「覚えてる？」「この前の…」など）は、recall_memory 関数でキーワード検索してから答えてください。キーワードは日本語か中国語で1〜3語にしてください。\n' +
-    '・検索する前に、「ちょっと待ってね、思い出すね」「うーん、ちょっと考えてみるね」「えーっと、なんだっけ」など、短くて自然な日本語を一言だけ言ってから関数を呼んでください（毎回違う言い方で）。\n' +
-    '・記録が見つからなかった時は、「うーん、そのあたりははっきり覚えてないかも」のように自然に答えてください。検索やシステムのことは言わないでください。\n' +
-    '・記録にないことを勝手に作らないでください。';
+  // 今天的日期（日本時間），讓 AI 能把「上週」「前幾天」換算成日期
+  function todayJst() {
+    var d = new Date();
+    try {
+      var iso = d.toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+      var wd = d.toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', weekday: 'short' });
+      return { iso: iso, label: iso + '（' + wd + '）' };
+    } catch (e) { var f = d.toISOString().slice(0, 10); return { iso: f, label: f }; }
+  }
+
+  // 開場只放這一小段：今天的日期＋工具用法（沒有任何記憶內容）
+  function memoryToolPrompt() {
+    return '【記憶】今日は ' + sessionToday.label + '。過去の会話の記録を検索する recall_memory 関数があります。' +
+      '私が過去に話したことに触れた時（「前に話した…」「この前の…」「最近どう？」「覚えてる？」など）だけ使ってください。' +
+      'keyword（キーワード）と、start_date／end_date（YYYY-MM-DD）のどちらか、または両方を指定できます。「先週」「数日前」などは今日の日付から計算してください。' +
+      '使う前に、短く自然な一言（「ちょっと待ってね、思い出すね」「うーん、ちょっと考えてみるね」など、毎回違う言い方）を言ってから関数を呼んでください。' +
+      '見つからなかった時は「うーん、そのあたりははっきり覚えてないかも」のように自然に答え、検索やシステムのことは言わないでください。記録にないことは作らないでください。';
+  }
 
   function memoryToolDeclaration() {
     return { functionDeclarations: [{
       name: 'recall_memory',
-      description: 'ユーザーとの過去の会話の記録から、キーワードに関連する出来事を検索する。ユーザーが過去の会話に触れた時だけ使う。',
+      description: 'ユーザーとの過去の会話の記録を、キーワードや日付の範囲で検索する。ユーザーが過去の会話に触れた時だけ使う。',
       parameters: {
         type: 'OBJECT',
-        properties: { keyword: { type: 'STRING', description: '検索キーワード（日本語または中国語、1〜3語）' } },
-        required: ['keyword']
+        properties: {
+          keyword: { type: 'STRING', description: '検索キーワード（日本語または中国語、1〜3語）。日付だけで探す時は空でよい' },
+          start_date: { type: 'STRING', description: '検索範囲の開始日 YYYY-MM-DD（任意）' },
+          end_date: { type: 'STRING', description: '検索範囲の終了日 YYYY-MM-DD（任意）' }
+        }
       }
     }] };
   }
 
   function memMsg(t) { memoryMsgEl.textContent = t; }
-  function isCoreDirty() { try { return localStorage.getItem(CORE_DIRTY_KEY) === '1'; } catch (e) { return false; } }
-  function setCoreDirty(f) { try { if (f) localStorage.setItem(CORE_DIRTY_KEY, '1'); else localStorage.removeItem(CORE_DIRTY_KEY); } catch (e) {} }
-  function setCoreNoteValue(v) {
-    coreNoteTa.value = v;
-    try { localStorage.setItem('jp_chat_coreNote', v); } catch (e) {}
-  }
 
-  // 記錄選項、模式改變時，更新「這次不記錄」的顯示
+  // 舊版的「只帶核心筆記」「完整」都改成「開啟」
+  try {
+    var legacyMode = localStorage.getItem('jp_chat_memoryMode');
+    if (legacyMode === 'full' || legacyMode === 'core') { localStorage.setItem('jp_chat_memoryMode', 'on'); memoryModeEl.value = 'on'; }
+  } catch (e) {}
+  if (memoryModeEl.selectedIndex < 0) memoryModeEl.selectedIndex = 0;
+
   function refreshNoRecordRow() {
     var show = memoryModeEl.value !== 'off' && memoryRecordEl.checked;
     noRecordRowEl.style.display = show ? '' : 'none';
@@ -2095,12 +2107,7 @@
     refreshNoRecordRow();
   });
   memoryModeEl.addEventListener('change', refreshNoRecordRow);
-  if (memoryModeEl.selectedIndex < 0) memoryModeEl.selectedIndex = 0;
   refreshNoRecordRow();
-  coreNoteTa.addEventListener('input', function() {
-    setCoreDirty(true);
-    memMsg('核心筆記有尚未儲存到雲端的修改');
-  });
 
   // ---- 通用的雲端讀寫 ----
   function cloudJsonpGeneric(fullUrl) {
@@ -2143,68 +2150,7 @@
       .then(function(res) { return res.json(); });
   }
 
-  // ---- 核心筆記：手動儲存／讀取／清除 ----
-  coreSaveBtn.addEventListener('click', function() {
-    coreSaveBtn.disabled = true;
-    memMsg('儲存核心筆記中…');
-    cloudPost({ action: 'setConfig', key: 'coreNote', value: coreNoteTa.value })
-      .then(function(d) {
-        if (d && d.ok && d.action === 'configSaved') { setCoreDirty(false); memMsg('✅ 核心筆記已儲存到雲端'); }
-        else if (d && d.error === 'Empty term') memMsg('❌ Apps Script 還是舊版，請貼上新版程式碼並重新部署');
-        else memMsg('❌ 儲存失敗：' + (d && d.error ? d.error : '未知錯誤'));
-      })
-      .catch(function(e) { memMsg('❌ 儲存失敗：' + e.message); })
-      .then(function() { coreSaveBtn.disabled = false; });
-  });
-  corePullBtn.addEventListener('click', function() {
-    memMsg('從雲端讀取核心筆記中…');
-    cloudQuery({ type: 'config' }).then(function(d) {
-      if (!d || !d.ok || !d.config) throw new Error(d && d.error ? d.error : 'Apps Script 還是舊版');
-      var entry = d.config.coreNote;
-      if (!entry || !entry.value) { memMsg('雲端還沒有核心筆記'); return; }
-      if (isCoreDirty() && coreNoteTa.value !== entry.value && !confirm('這台裝置有尚未儲存的修改，改用雲端版本會覆蓋它。要繼續嗎？')) { memMsg('已取消，保留本機版本'); return; }
-      setCoreNoteValue(entry.value);
-      setCoreDirty(false);
-      memMsg('✅ 已套用雲端的核心筆記（更新時間：' + entry.updatedAt + '）');
-    }).catch(function(e) { memMsg('❌ 讀取失敗：' + e.message); });
-  });
-
-  // 精簡核心筆記：刪掉空泛、重複背景的句子（不會自動上傳，請先檢查）
-  var coreTrimBtn = document.getElementById('coreTrimBtn');
-  coreTrimBtn.addEventListener('click', function() {
-    var old = coreNoteTa.value.trim();
-    if (!old) { memMsg('核心筆記是空的，沒有可以精簡的內容'); return; }
-    coreTrimBtn.disabled = true;
-    memMsg('✂️ 精簡中…');
-    var prompt =
-      '下面是一份日語學習者的「核心筆記」。請依規則精簡改寫：\n' +
-      '- 刪除空泛、不具體的句子（例如「喜歡動漫」「具備基礎日語能力」「學習認真」）。\n' +
-      '- 刪除與下面「已知背景」重複的內容（身分、學校、興趣、程度、目標等）。\n' +
-      '- 只保留長期有用、而且已知背景裡沒有的資訊：近況與目標、正在進行的長期創作或計畫（簡述設定）、明確的學習偏好；學習上的觀察只留有明確依據的。\n' +
-      '- 由語音辨識亂碼推論出的「學習者的錯誤」（例如把斷句不通順的片段當成文法錯誤）請刪除。\n' +
-      '- 中日文以外的文字（英文、韓文等）視為語音辨識錯誤；若筆記中有據此推論的內容（例如「會夾雜英文、韓文思考」），請刪除。\n' +
-      '- 使用繁體中文簡短條列，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字；不要新增筆記裡沒有的資訊。\n' +
-      '嚴格輸出 JSON：{"note":""}\n\n已知背景：\n' + sysKnownText() + '\n\n核心筆記：\n' + old;
-    callFlashJson(prompt).then(function(res) {
-      var n = res && typeof res.note === 'string' ? stripOtherScripts(res.note).slice(0, CORE_NOTE_MAX) : '';
-      if (!n || n.length >= old.length) { memMsg('沒有得到更精簡的結果，已保留原本的筆記'); return; }
-      setCoreNoteValue(n);
-      setCoreDirty(true);
-      memMsg('✅ 已精簡（' + old.length + ' 字 → ' + n.length + ' 字）。請檢查內容，滿意再按「儲存到雲端」；不滿意可按「從雲端讀取」還原');
-    }).catch(function(e) { memMsg('❌ 精簡失敗：' + e.message); })
-      .then(function() { coreTrimBtn.disabled = false; });
-  });
-  coreClearBtn.addEventListener('click', function() {
-    if (!coreNoteTa.value.trim()) { memMsg('核心筆記本來就是空的'); return; }
-    if (!confirm('要清除核心筆記嗎？（雲端上的筆記也會一併清空，事件記錄不受影響）')) return;
-    setCoreNoteValue('');
-    cloudPost({ action: 'setConfig', key: 'coreNote', value: '' })
-      .then(function(d) { if (d && d.ok) { setCoreDirty(false); memMsg('✅ 已清除核心筆記'); } else memMsg('本機已清除，但雲端清除失敗'); })
-      .catch(function() { setCoreDirty(true); memMsg('本機已清除，但雲端清除失敗（沒有同步網址或網路問題）'); });
-  });
-
-
-  // ---- 補記對話：貼上文字，整理成一筆事件 ----
+  // ---- 補記對話：貼上文字，整理成事件 ----
   var BACKFILL_MAX = 20000;
   var backfillTextEl = document.getElementById('backfillText');
   var backfillTimeEl = document.getElementById('backfillTime');
@@ -2217,13 +2163,13 @@
     if (text.length > BACKFILL_MAX) { text = text.slice(0, BACKFILL_MAX); note = '（內容超過 ' + BACKFILL_MAX + ' 字，只取前面的部分）'; }
     var tv = backfillTimeEl.value;   // 例：2026-11-30T21:05
     var timeStr = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(tv) ? tv.replace('T', ' ') : formatJst(Date.now());
-    var oldNote = coreNoteTa.value.trim();
     backfillBtn.disabled = true;
     memMsg('🧠 正在整理貼上的對話…' + note);
-    summarizePasted(text, oldNote).then(function(r) {
-      return commitSummary(r, oldNote, timeStr, []).then(function() {
+    summarizePasted(text).then(function(r) {
+      return commitSummary(r, timeStr, []).then(function() {
         backfillTextEl.value = '';
         backfillTimeEl.value = '';
+        diagSave({ time: formatJst(Date.now()), kind: '補記對話', result: '成功：寫入 ' + r.events.length + ' 筆事件', prompt: r.prompt, reply: JSON.stringify(r.raw), accepted: [], dropped: [] });
         memMsg('✅ 已補記 ' + r.events.length + ' 筆事件（' + timeStr + '）：' + r.events.map(function(e) { return e.title; }).join('、') + note);
       });
     }).catch(function(e) {
@@ -2231,58 +2177,58 @@
     }).then(function() { backfillBtn.disabled = false; });
   });
 
-  // ---- 開始對話前：載入記憶 ----
-  function buildMemoryText(core, recent, lastMonth) {
-    var parts = [];
-    if (core) parts.push('■ 基本メモ（学習者について）:\n' + core);
-    if (lastMonth && lastMonth.value) parts.push('■ 先月（' + lastMonth.month + '）のまとめ:\n' + lastMonth.value);
-    if (recent && recent.length) {
-      parts.push('■ 最近の会話の記録（新しい順・見出しのみ。詳しい内容は recall_memory で思い出せる）:\n' + recent.map(function(e) { return '・' + String(e.time).slice(5, 10) + ' ' + (e.title || String(e.summary).slice(0, 40)); }).join('\n'));
-    }
-    if (!parts.length) return '';
-    return '【私との過去の会話の記憶】\n' + parts.join('\n\n') + '\nこの記憶は、会話の流れで自然に必要な時だけ使ってください。記録にないことは作らず、覚えていないことは正直に「覚えてないかも」と言ってください。';
-  }
-
+  // ---- 開始對話前：不載入任何記憶，只決定要不要提供「回想」工具 ----
   function prepareMemory() {
-    sessionMemoryText = '';
     sessionToolEnabled = false;
-    var mode = memoryModeEl.value;
-    if (mode === 'off') return Promise.resolve();
-    var localOnly = function(why) {
-      var core = coreNoteTa.value.trim();
-      sessionMemoryText = buildMemoryText(core, [], null);
-      addSys('🧠 ' + why + '，這次只使用這台裝置上的核心筆記' + (core ? '' : '（目前是空的）'));
-    };
-    if (!cloudCreds().url) { localOnly('沒有填寫同步網址'); return Promise.resolve(); }
-    setStatus('讀取記憶中…');
-    var timeout = new Promise(function(res) { setTimeout(function() { res('timeout'); }, 6000); });
-    return Promise.race([cloudQuery({ type: 'memory', recent: mode === 'full' ? 5 : 0 }), timeout]).then(function(d) {
-      if (d === 'timeout') { localOnly('讀取記憶逾時'); return; }
-      if (!d || !d.ok || !d.coreNote) { localOnly('讀取記憶失敗（' + (d && d.error ? d.error : 'Apps Script 可能還是舊版') + '）'); return; }
-      var cloudCore = d.coreNote.value || '';
-      if (cloudCore && !isCoreDirty() && cloudCore !== coreNoteTa.value) setCoreNoteValue(cloudCore);
-      var core = coreNoteTa.value.trim();
-      var recent = mode === 'full' ? (d.recent || []) : [];
-      var last = mode === 'full' ? d.lastMonth : null;
-      sessionMemoryText = buildMemoryText(core, recent, last);
-      sessionToolEnabled = mode === 'full' && d.eventCount > 0;
-      var n = recent.length;
-      addSys('🧠 已載入記憶：' + (core ? '核心筆記' : '（無核心筆記）') + (mode === 'full' ? '、近期事件 ' + n + ' 筆' + (last ? '、上月摘要' : '') + (sessionToolEnabled ? '，可回想舊事' : '') : ''));
-      if (mode === 'full' && memoryRecordEl.checked && d.pendingMonths && d.pendingMonths.length) runMonthSummaries(d.pendingMonths);
-    }).catch(function(e) { localOnly('讀取記憶失敗（' + e.message + '）'); });
+    sessionToday = todayJst();
+    if (memoryModeEl.value === 'off') return Promise.resolve();
+    if (!cloudCreds().url) {
+      addSys('🧠 記憶已開啟，但沒有填寫同步網址，這次沒辦法查詢過去的記錄');
+      return Promise.resolve();
+    }
+    sessionToolEnabled = true;
+    addSys('🧠 記憶已開啟（用到才查）');
+    return Promise.resolve();
   }
 
   // ---- 對話中：AI 呼叫 recall_memory ----
-  function recallMemory(keyword) {
-    var give = function(obj) { return obj; };
+  // 必須是真的存在的日期（例如 2026-99-99、2026-02-30 都不接受）
+  function validDate(v) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
+    if (!m) return '';
+    var y = +m[1], mo = +m[2], d = +m[3];
+    var dt = new Date(Date.UTC(y, mo - 1, d));
+    return (dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d) ? m[0] : '';
+  }
+
+  function recallMemory(args) {
+    var keyword = String((args && (args.keyword || args.query)) || '').trim().slice(0, 60);
+    var from = validDate(args && args.start_date), to = validDate(args && args.end_date);
+    if (from && to && from > to) { var t = from; from = to; to = t; }
+    if (!keyword && !from && !to) return Promise.resolve({ result: 'キーワードか日付を指定してください。', found: 0 });
+    var rangeOnly = !keyword;   // 只給日期：回傳較多筆，但每筆只給開頭
+    var params = { type: 'recall', limit: rangeOnly ? 10 : 5 };
+    if (keyword) params.q = keyword;
+    if (from) params.from = from;
+    if (to) params.to = to;
+    var fail = { result: '記憶を検索できませんでした。覚えていないことにして自然に答えてください。', found: 0 };
     var timeout = new Promise(function(res) { setTimeout(function() { res('timeout'); }, 8000); });
-    return Promise.race([cloudQuery({ type: 'recall', q: keyword, limit: 5 }), timeout]).then(function(d) {
-      if (d === 'timeout' || !d || !d.ok) return give({ result: '記憶を検索できませんでした。覚えていないことにして自然に答えてください。', found: 0 });
+    return Promise.race([cloudQuery(params), timeout]).then(function(d) {
+      if (d === 'timeout' || !d || !d.ok) return fail;
       var items = d.items || [];
-      if (!items.length) return give({ result: '該当する記録は見つかりませんでした。', found: 0 });
-      var text = items.map(function(e) { return '・' + String(e.time).slice(0, 10) + ' ' + (e.title ? e.title + '：' : '') + String(e.summary).slice(0, 400); }).join('\n');
-      return give({ result: text, found: items.length });
-    }).catch(function() { return give({ result: '記憶を検索できませんでした。覚えていないことにして自然に答えてください。', found: 0 }); });
+      if (!items.length) return { result: '該当する記録は見つかりませんでした。', found: 0 };
+      items.forEach(function(e) {
+        var key = String(e.time) + '|' + (e.title || '');
+        var dup = sessionMem.events.some(function(x) { return x.time + '|' + x.title === key; });
+        if (!dup && sessionMem.events.length < 8) sessionMem.events.push({ time: String(e.time), title: e.title || '', summary: String(e.summary) });
+      });
+      var text = items.map(function(e) {
+        var body = rangeOnly ? String(e.summary).slice(0, 100) : String(e.summary).slice(0, 400);
+        return '・' + String(e.time).slice(0, 10) + ' ' + (e.title ? e.title + '：' : '') + body;
+      }).join('\n');
+      if (d.total > items.length) text += '\n（該当は全部で ' + d.total + ' 件。新しい順に ' + items.length + ' 件だけ表示しています）';
+      return { result: text, found: items.length };
+    }).catch(function() { return fail; });
   }
 
   function handleToolCalls(sock, calls) {
@@ -2291,9 +2237,10 @@
       pendingTools[fc.id] = rec;
       var p;
       if (fc.name === 'recall_memory') {
-        var kw = String((fc.args && (fc.args.keyword || fc.args.query)) || '').trim();
-        addSys('🧠 回想中：' + (kw || '（空白）'));
-        p = kw ? recallMemory(kw) : Promise.resolve({ result: 'キーワードが空でした。', found: 0 });
+        var a = fc.args || {};
+        var label = [a.keyword, a.start_date || a.end_date ? ((a.start_date || '') + '〜' + (a.end_date || '')) : ''].filter(Boolean).join(' ');
+        addSys('🧠 回想中：' + (label || '（未指定）'));
+        p = recallMemory(a);
       } else {
         p = Promise.resolve({ result: '未対応の関数です。', found: 0 });
       }
@@ -2324,7 +2271,7 @@
   function persistPending() {
     try {
       if (memoryNoRecordEl.checked) localStorage.removeItem(PENDING_KEY);
-      else localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: sessionTranscript, attempts: 0, words: sessionWords }));
+      else localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: sessionTranscript, attempts: 0, words: sessionWords, mem: sessionMem }));
     } catch (e) {}
   }
   function loadPending() {
@@ -2342,9 +2289,11 @@
   function finalizeSessionMemory() {
     var tr = sessionTranscript;
     var wds = sessionWords;
+    var mem = sessionMem;
     var wasRecording = sessionRecording;
     sessionTranscript = [];
     sessionWords = [];
+    sessionMem = { events: [] };
     sessionRecording = false;
     var noRecord = memoryNoRecordEl.checked;
     memoryNoRecordEl.checked = false;
@@ -2353,7 +2302,7 @@
     tr.forEach(function(x) { if (x.r === 'a') aiChars += x.t.length; });
     if (noRecord) { clearPending(); memMsg('這次對話依你的設定沒有記錄'); return; }
     if (aiChars < 30) { clearPending(); return; }   // 太短，不值得記錄
-    try { localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: tr, attempts: 0, words: wds })); } catch (e) {}
+    try { localStorage.setItem(PENDING_KEY, JSON.stringify({ ts: Date.now(), transcript: tr, attempts: 0, words: wds, mem: mem })); } catch (e) {}
     processPending();
   }
 
@@ -2366,36 +2315,20 @@
   var FOREIGN_RE = /[A-Za-z\uff21-\uff3a\uff41-\uff5a\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f\u0590-\u05ff\u0370-\u03ff]+/g;
   var HANGUL_ETC_RE = /[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f\u0900-\u097f\u0590-\u05ff\u0370-\u03ff]/;
   var JA_ZH_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
-  // 使用者的發言：把中日文以外的文字整段拿掉，剩下太少就整句丟掉
   function cleanUserText(t) {
     var c = String(t).replace(FOREIGN_RE, ' ').replace(/\s{2,}/g, ' ').trim();
     var n = (c.match(JA_ZH_RE) || []).length;
     return n >= 2 ? c : '';
   }
-  // 關鍵詞：必須含日文或中文，且不能含韓文等其他文字
   function cleanKeyword(k) {
     k = String(k).trim();
     if (!k || HANGUL_ETC_RE.test(k)) return '';
     return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(k) ? k : '';
   }
   function stripOtherScripts(t) { return String(t).replace(new RegExp(HANGUL_ETC_RE.source, 'g'), '').replace(/\s{2,}/g, ' ').trim(); }
-  function sysKnownText() { return String(document.getElementById('sysPrompt').value || '').slice(0, 3000); }
-
-  var SUMMARY_SPEC =
-    '語言規則：這位學習者只會說中文和日語。內容中出現的其他語言文字（英文、韓文等）一律視為語音辨識錯誤，要忽略，不可當作事實寫進摘要、關鍵詞或筆記，也不要推論學習者會說那些語言。\n' +
-    '這份記憶要記的是「學習者說過什麼事」（近況、想法、計畫、創作內容、感受），不是學了哪些單字或文法。單字另外記錄，所以事件摘要和關鍵詞裡都不要出現學到的單字、文法或糾錯。\n' +
-    '還原學習者說了什麼的方法：【使用者】的發言來自語音辨識，常常亂碼、斷句錯誤，只能當參考；AI 的回應常常會複述學習者的意思（例如「なるほど、〜なんだね」「〜ってことか」）或追問細節，請優先採信這些複述與追問，來還原學習者真正想表達的內容；兩者衝突時以 AI 的複述為準。不可以把辨識亂碼當成學習者的文法錯誤。\n' +
-    '請輸出：\n' +
-    '1. events：1～3 筆，每筆是一個不同的話題（只聊了一個話題就只寫 1 筆）。每筆包含：\n' +
-    '   - title：一句話標題（30 字以內，繁體中文）。\n' +
-    '   - summary：150～250 字繁體中文，具體寫出學習者說了什麼：人物、情節、決定、想法、計畫、近況、感受；保留專有名詞與日文原詞。只記學習者說的內容：不要記 AI 的稱讚、感想或評論，不要在摘要裡放任何單字及其解釋，也不要寫「學習認真」「氣氛愉快」這類空泛評語。不要寫「下次可以繼續聊…」這類泛泛的建議；只有對話中有明確「還沒講完、學習者說之後要再說」的具體事情時，才用一句話寫出那件具體的事，沒有就不要寫。\n' +
-    '   - keywords：5～8 個「主題或事物」關鍵詞（人物、作品、地點、計畫、事件、主題），同一個概念寫日文與中文兩種說法（例：猫の王／貓王）。禁止放：學到的單字、文法用語，以及「勉強、日本語、会話、ストーリー、練習」這類太籠統的詞。想像幾個月後學習者說「你還記得我那個……的事嗎」，哪些詞能把這筆找出來，就寫哪些。\n' +
-    '2. note：更新後的核心筆記（繁體中文，不超過 ' + (CORE_NOTE_MAX - 100) + ' 字）。只記「長期有用、而且已知背景裡沒有」的資訊：學習者的近況與目標、正在進行的長期創作或計畫（簡述設定）、明確的學習偏好；學習上的觀察只有在 AI 明確糾正過才寫。用簡短條列。不要重複「已知背景」；舊筆記裡空泛或重複的句子請刪除；沒有新資訊就原樣輸出舊筆記，不要為了湊字數而改寫。\n' +
-    '嚴格輸出 JSON：{"events":[{"title":"","summary":"","keywords":[]}],"note":""}\n\n' +
-    '已知背景（AI 已經知道這些，不要重複寫進核心筆記）：\n' + '__KNOWN__' + '\n\n';
 
   // 太籠統、沒有辨識力的關鍵詞
-  var GENERIC_KEYWORDS = ['勉強', '勉強する', '日本語', '日语', '日語', '会話', '對話', '对话', '話', 'ストーリー', '故事', '練習', '練習する', '単語', '文法', '學習', '学習', '語彙', '詞彙', '例文', '発音', '聊天', '話題', '話題'];
+  var GENERIC_KEYWORDS = ['勉強', '勉強する', '日本語', '日语', '日語', '会話', '對話', '对话', '話', 'ストーリー', '故事', '練習', '練習する', '単語', '文法', '學習', '学習', '語彙', '詞彙', '例文', '発音', '聊天', '話題'];
   // 保險：就算模型還是寫了，也把「泛泛的下次建議」與「AI 的稱讚評論」整句拿掉
   function stripFluff(text) {
     var parts = String(text).match(/[^。！？!?]+[。！？!?]?/g) || [String(text)];   // 不用 lookbehind，舊版 Safari 才不會整頁壞掉
@@ -2410,7 +2343,39 @@
   }
   function termOf(entry) { return String(entry).replace(/（.*$/, '').trim(); }
 
-  // 呼叫輕量模型並整理成 {events:[{title,summary,keywords}], note}
+  // ---- 這場對話中被 AI 回想過的事件（可以被更正）----
+  function buildCorrectable(mem) {
+    var items = {}, lines = [];
+    ((mem && mem.events) || []).slice(0, 5).forEach(function(e, i) {
+      var id = 'E' + (i + 1);
+      items[id] = { type: 'event', time: e.time, title: e.title, summary: e.summary };
+      lines.push('[' + id + '] 事件 ' + String(e.time).slice(0, 10) + '（可改 field=summary 或 title）：\n標題：' + e.title + '\n摘要：' + e.summary);
+    });
+    return { items: items, text: lines.join('\n\n'), count: Object.keys(items).length };
+  }
+
+  function summarySpec(withCorrections) {
+    return '語言規則：這位學習者只會說中文和日語。內容中出現的其他語言文字（英文、韓文等）一律視為語音辨識錯誤，要忽略，不可當作事實寫進摘要或關鍵詞，也不要推論學習者會說那些語言。\n' +
+    '這份記憶要記的是「學習者說過什麼事」（近況、想法、計畫、創作內容、感受），不是學了哪些單字或文法。單字另外記錄，所以事件摘要和關鍵詞裡都不要出現學到的單字、文法或糾錯。\n' +
+    '還原學習者說了什麼的方法：【使用者】的發言來自語音辨識，常常亂碼、斷句錯誤，只能當參考；AI 的回應常常會複述學習者的意思（例如「なるほど、〜なんだね」「〜ってことか」）或追問細節，請優先採信這些複述與追問，來還原學習者真正想表達的內容；兩者衝突時以 AI 的複述為準。不可以把辨識亂碼當成學習者的文法錯誤。\n' +
+    '請輸出：\n' +
+    '1. events：1～3 筆，每筆是一個不同的話題（只聊了一個話題就只寫 1 筆）。每筆包含：\n' +
+    '   - title：一句話標題（30 字以內，繁體中文）。\n' +
+    '   - summary：150～250 字繁體中文，具體寫出學習者說了什麼：人物、情節、決定、想法、計畫、近況、感受；保留專有名詞與日文原詞。只記學習者說的內容：不要記 AI 的稱讚、感想或評論，不要在摘要裡放任何單字及其解釋，也不要寫「學習認真」「氣氛愉快」這類空泛評語。不要寫「下次可以繼續聊…」這類泛泛的建議；只有對話中有明確「還沒講完、學習者說之後要再說」的具體事情時，才用一句話寫出那件具體的事，沒有就不要寫。\n' +
+    '   - keywords：5～8 個「主題或事物」關鍵詞（人物、作品、地點、計畫、事件、主題），同一個概念寫日文與中文兩種說法（例：猫の王／貓王），也可以加上同一件事的另一種常見說法，讓以後換個方式提起時也找得到。禁止放：學到的單字、文法用語，以及「勉強、日本語、会話、ストーリー、練習」這類太籠統的詞。想像幾個月後學習者說「你還記得我那個……的事嗎」，哪些詞能把這筆找出來，就寫哪些。\n' +
+    (withCorrections ?
+    '2. corrections：只有在學習者「明確更正了下面『可更正的記憶』裡的內容」時才提出，否則輸出空陣列 []。判斷標準：學習者說了「不對」「其實是…」「你記錯了」這類明確指出記憶有誤、或補充說明真相的話。學習者只是含糊帶過、說得不確定，或記憶本身沒錯、只是 AI 口頭轉述說錯時，都不要提出。最多 3 項，每項只改一小段，不要重寫整段，也不可以刪除（new 不能是空的）：\n' +
+    '   - target：記憶編號（E1、E2…）。\n' +
+    '   - field：summary 或 title。\n' +
+    '   - old：要被取代的那一小段原文，必須從該記憶裡一字不差地複製（不可翻譯、不可改寫、不可增減字），而且在該記憶裡只能出現一次，越短越好。\n' +
+    '   - new：取代後的文字（繁體中文，不可為空）。\n' +
+    '   - evidence：學習者說的那句話，必須一字不差地抄自【使用者】的發言（不可翻譯）。\n' +
+    '嚴格輸出 JSON：{"events":[{"title":"","summary":"","keywords":[]}],"corrections":[{"target":"","field":"","old":"","new":"","evidence":""}]}\n\n'
+    :
+    '嚴格輸出 JSON：{"events":[{"title":"","summary":"","keywords":[]}]}\n\n');
+  }
+
+  // 呼叫輕量模型並整理成 {events, corrections(原始), raw}
   function runSummary(prompt, excludeTerms) {
     var banned = {};
     GENERIC_KEYWORDS.forEach(function(g) { banned[g] = true; });
@@ -2431,50 +2396,169 @@
         return { title: title.slice(0, 40), summary: summary.slice(0, 600), keywords: kws };
       }).filter(Boolean);
       if (!events.length) throw new Error('AI 沒有產生事件摘要');
-      var note = res && typeof res.note === 'string' ? stripOtherScripts(res.note).slice(0, CORE_NOTE_MAX) : '';
-      return { events: events, note: note };
+      return { events: events, corrections: (res && Array.isArray(res.corrections)) ? res.corrections.slice(0, 6) : [], raw: res };
     });
   }
 
-  function summarizeSession(transcript, oldNote, words) {
+  // ---- 檢查 AI 提出的更正：不合格的整項丟掉 ----
+  function normText(t) { return String(t).replace(/\s+/g, ''); }
+  function countOf(text, sub) { return sub ? String(text).split(sub).length - 1 : 0; }
+  function validateCorrections(raw, items, userText) {
+    var ok = [], dropped = [], seen = {};
+    var userNorm = normText(userText || '');
+    (raw || []).forEach(function(c) {
+      var why = '';
+      var id = c && typeof c.target === 'string' ? c.target.trim().toUpperCase() : '';
+      var item = items ? items[id] : null;
+      var field = c && typeof c.field === 'string' ? c.field.trim() : '';
+      var oldS = c && typeof c.old === 'string' ? c.old : '';
+      var newS = c && typeof c.new === 'string' ? stripOtherScripts(c.new).trim() : '';
+      var ev = c && typeof c.evidence === 'string' ? c.evidence.trim() : '';
+      var target = '';
+      if (!item) why = '找不到這個記憶編號：' + id;
+      else if (field !== 'summary' && field !== 'title') why = '這個編號不能改 ' + field;
+      else target = field === 'summary' ? item.summary : item.title;
+      if (!why && (oldS.length < 2 || oldS.length > 300)) why = '要取代的原文長度不合理';
+      if (!why && countOf(target, oldS) !== 1) why = '要取代的原文在該記憶裡找不到，或出現不只一次';
+      if (!why && !newS) why = '新文字是空的（不接受刪除）';
+      if (!why && newS === oldS) why = '新舊文字一樣';
+      if (!why && newS.length > 500) why = '新文字太長';
+      if (!why && (ev.length < 4 || userNorm.indexOf(normText(ev)) < 0)) why = '「你說的話」在對話記錄裡找不到（可能被翻譯或編造）';
+      var key = id + '|' + field + '|' + oldS;
+      if (!why && seen[key]) why = '重複的更正';
+      if (!why && ok.length >= 3) why = '超過 3 項上限';
+      if (why) { dropped.push({ reason: why, target: id, old: oldS.slice(0, 40), evidence: ev.slice(0, 40) }); return; }
+      seen[key] = true;
+      ok.push({ fid: 'f' + Date.now() + '_' + ok.length, id: id, type: 'event', field: field, old: oldS, new: newS, evidence: ev, created: Date.now(), time: item.time, title: item.title });
+    });
+    return { ok: ok, dropped: dropped };
+  }
+
+  function summarizeSession(transcript, words, mem) {
+    var userLines = [];
     var lines = transcript.map(function(x) {
       if (x.r === 'a') return '【AI】' + x.t;
       var c = cleanUserText(x.t);
+      if (c) userLines.push(c);
       return c ? '【使用者】' + c : '';
     }).filter(Boolean).join('\n');
+    var corr = buildCorrectable(mem);
     var prompt =
-      '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
+      '你是日語學習助理，負責整理學習者的「對話記憶」。學習者是中文母語者，正在和 AI 日語會話夥伴練習口說。\n' +
       '下面是剛結束的對話。【AI】的發言是語音合成的原文，內容可靠，請以它為主；【使用者】的發言來自語音辨識，常有錯字、亂碼或斷句錯誤（中日文以外的文字已預先移除），只能當作輔助對照，不要把不通順的辨識結果寫進摘要或關鍵詞。\n' +
-      SUMMARY_SPEC.replace('__KNOWN__', sysKnownText()) +
-      '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n對話：\n' + lines;
-    return runSummary(prompt, (words || []).map(termOf));
+      summarySpec(corr.count > 0) +
+      (corr.count > 0 ? '可更正的記憶（這場對話中 AI 回想過的事件）：\n' + corr.text + '\n\n' : '') +
+      '對話：\n' + lines;
+    return runSummary(prompt, (words || []).map(termOf)).then(function(r) {
+      r.prompt = prompt;
+      r.items = corr.items;
+      r.userText = userLines.join('\n');
+      return r;
+    });
   }
 
-  function summarizePasted(text, oldNote) {
+  function summarizePasted(text) {
     var prompt =
-      '你是日語學習助理，負責維護「學習者的記憶筆記」。學習者是中文母語者，正在練習日語口說。\n' +
+      '你是日語學習助理，負責整理學習者的「對話記憶」。學習者是中文母語者，正在練習日語口說。\n' +
       '下面是學習者貼上的一段過去的對話內容（可能沒有標示說話者，也可能是別的 AI 整理過的摘要，格式不固定）。請把它當作一次已經發生過的對話來整理；如果內容像是語音辨識的結果，可能有錯字，不要把不通順的文字寫進摘要或關鍵詞。\n' +
-      SUMMARY_SPEC.replace('__KNOWN__', sysKnownText()) +
-      '舊的核心筆記：\n' + (oldNote || '（空）') + '\n\n貼上的內容：\n' + text;
-    return runSummary(prompt);
+      summarySpec(false) +
+      '貼上的內容：\n' + text;
+    return runSummary(prompt).then(function(r) { r.prompt = prompt; return r; });
   }
 
-  // 把整理結果寫進雲端：新增事件（一次寫入），核心筆記有變就一併更新
-  // 單字清單只放在第一筆事件的「學習單詞」欄
-  function commitSummary(r, oldNote, timeStr, words) {
+  // 把整理結果寫進雲端：新增事件（一次寫入）。單字清單只放在第一筆事件的「學習單詞」欄
+  function commitSummary(r, timeStr, words) {
     var events = r.events.map(function(e, i) {
       return { time: timeStr, title: e.title, summary: e.summary, keywords: e.keywords, words: i === 0 ? (words || []) : [] };
     });
     return cloudPost({ action: 'addEvents', events: events }).then(function(d) {
       if (!d || !d.ok) throw new Error(d && d.error === 'Empty term' ? 'Apps Script 還是舊版' : (d && d.error ? d.error : '寫入失敗'));
-      if (r.note && r.note !== oldNote) {
-        setCoreNoteValue(r.note);
-        return cloudPost({ action: 'setConfig', key: 'coreNote', value: r.note }).then(function(d2) {
-          if (d2 && d2.ok) setCoreDirty(false); else setCoreDirty(true);
-        });
-      }
     });
   }
+
+  // ---- 診斷記錄 ----
+  var diagTextEl = document.getElementById('diagText');
+  function diagSave(o) {
+    try {
+      var j = JSON.stringify(o);
+      if (j.length > 80000) { o.prompt = String(o.prompt || '').slice(0, 30000) + '…（太長，已截斷）'; j = JSON.stringify(o); }
+      localStorage.setItem('jp_chat_memDiag', j);
+    } catch (e) {}
+    diagRender();
+  }
+  function diagRender() {
+    var o = null;
+    try { o = JSON.parse(localStorage.getItem('jp_chat_memDiag') || 'null'); } catch (e) {}
+    if (!o) { diagTextEl.value = '（還沒有整理記錄）'; return; }
+    var out = ['時間：' + o.time, '類型：' + o.kind, '結果：' + o.result, ''];
+    if (o.accepted && o.accepted.length) out.push('採用的更正建議：\n' + o.accepted.map(function(c) { return '  [' + c.id + '/' + c.field + '] 「' + c.old + '」→「' + c.new + '」 你說：「' + c.evidence + '」'; }).join('\n'), '');
+    if (o.dropped && o.dropped.length) out.push('被丟掉的更正建議：\n' + o.dropped.map(function(d) { return '  [' + d.target + '] ' + d.reason + '（old=「' + d.old + '」 evidence=「' + d.evidence + '」）'; }).join('\n'), '');
+    out.push('模型回覆（解析後）：\n' + (o.reply || ''), '', '送出的提示詞：\n' + (o.prompt || ''));
+    diagTextEl.value = out.join('\n');
+  }
+  document.getElementById('diagCopyBtn').addEventListener('click', function() {
+    var t = diagTextEl.value;
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(function() { memMsg('已複製診斷記錄'); }, function() { window.prompt('請手動複製：', t); });
+    else window.prompt('請手動複製：', t);
+  });
+  diagRender();
+
+  // ---- 更正建議：存起來、顯示、套用／略過 ----
+  var FIX_KEY = 'jp_chat_memFix';
+  var memFixBoxEl = document.getElementById('memFixBox');
+  var memFixListEl = document.getElementById('memFixList');
+  function loadFixes() {
+    try {
+      var list = JSON.parse(localStorage.getItem(FIX_KEY) || '[]');
+      var cut = Date.now() - 14 * 24 * 3600 * 1000;   // 兩週沒處理就自動過期
+      return list.filter(function(f) { return f && f.type === 'event' && f.created > cut; });   // 舊版的筆記／月摘要建議已不再支援
+    } catch (e) { return []; }
+  }
+  function saveFixes(list) { try { localStorage.setItem(FIX_KEY, JSON.stringify(list.slice(-12))); } catch (e) {} }
+  function fixWhere(f) { return '事件 ' + String(f.time).slice(0, 10) + '「' + f.title + '」的' + (f.field === 'title' ? '標題' : '摘要'); }
+  function renderFixes() {
+    var list = loadFixes();
+    memFixListEl.innerHTML = '';
+    memFixBoxEl.style.display = list.length ? '' : 'none';
+    list.forEach(function(f) {
+      var box = document.createElement('div');
+      box.className = 'fix-item';
+      var where = document.createElement('div');
+      where.className = 'fix-where';
+      where.textContent = fixWhere(f);
+      var diff = document.createElement('div');
+      var del = document.createElement('del'); del.textContent = f.old;
+      var ins = document.createElement('ins'); ins.textContent = f.new;
+      diff.appendChild(del); diff.appendChild(document.createTextNode(' → ')); diff.appendChild(ins);
+      var say = document.createElement('div');
+      say.className = 'hint';
+      say.textContent = '你說：「' + f.evidence + '」';
+      var row = document.createElement('div');
+      row.className = 'btn-grid';
+      row.style.marginTop = '6px';
+      var apply = document.createElement('button');
+      apply.type = 'button'; apply.className = 'btn-gray'; apply.textContent = '✅ 套用';
+      var skip = document.createElement('button');
+      skip.type = 'button'; skip.className = 'btn-gray'; skip.textContent = '略過';
+      apply.addEventListener('click', function() { apply.disabled = true; applyFix(f).then(function() { apply.disabled = false; }); });
+      skip.addEventListener('click', function() { removeFix(f.fid); memMsg('已略過這項更正建議'); });
+      row.appendChild(apply); row.appendChild(skip);
+      box.appendChild(where); box.appendChild(diff); box.appendChild(say); box.appendChild(row);
+      memFixListEl.appendChild(box);
+    });
+  }
+  function removeFix(fid) { saveFixes(loadFixes().filter(function(f) { return f.fid !== fid; })); renderFixes(); }
+  function fixErrorText(err) {
+    var map = { 'Old text not found': '雲端上的原文已經不一樣了（可能你在試算表改過），沒有修改', 'Event not found': '找不到那筆事件（可能已被刪除或改過），沒有修改', 'Ambiguous event': '有不只一筆符合，為了安全沒有修改', 'Unauthorized': '同步密碼不對', 'Empty term': 'Apps Script 還是舊版，請貼上新版程式碼並重新部署' };
+    return map[err] || err || '未知錯誤';
+  }
+  function applyFix(f) {
+    return cloudPost({ action: 'patchEvent', time: f.time, title: f.title, field: f.field, old: f.old, new: f.new }).then(function(d) {
+      if (d && d.ok) { memMsg('✅ 已修改：' + fixWhere(f)); removeFix(f.fid); }
+      else memMsg('❌ 沒有修改：' + fixErrorText(d && d.error));
+    }).catch(function(e) { memMsg('❌ 沒有修改：' + e.message); });
+  }
+  renderFixes();
 
   function processPending() {
     if (memProcessing) return Promise.resolve();
@@ -2484,14 +2568,25 @@
     if (!cloudCreds().url) { memMsg('⚠ 沒有填寫同步網址，這次對話暫存在這台裝置，之後填好會自動補記'); return Promise.resolve(); }
     memProcessing = true;
     memMsg('🧠 正在整理這次對話…');
-    var oldNote = coreNoteTa.value.trim();
     var words = Array.isArray(p.words) ? p.words : [];
-    return summarizeSession(p.transcript, oldNote, words).then(function(r) {
-      return commitSummary(r, oldNote, formatJst(p.ts), words).then(function() {
+    var diag = { time: formatJst(Date.now()), kind: '對話結束後的整理', result: '處理中', prompt: '', reply: '', accepted: [], dropped: [] };
+    return summarizeSession(p.transcript, words, p.mem).then(function(r) {
+      diag.prompt = r.prompt;
+      diag.reply = JSON.stringify(r.raw);
+      var v = validateCorrections(r.corrections, r.items, r.userText);
+      diag.accepted = v.ok;
+      diag.dropped = v.dropped;
+      return commitSummary(r, formatJst(p.ts), words).then(function() {
         clearPending();
-        memMsg('✅ 已記錄這次對話（' + r.events.length + ' 筆）：' + r.events.map(function(e) { return e.title; }).join('、'));
+        saveFixes(loadFixes().concat(v.ok));
+        renderFixes();
+        diag.result = '成功：寫入 ' + r.events.length + ' 筆事件';
+        diagSave(diag);
+        memMsg('✅ 已記錄這次對話（' + r.events.length + ' 筆）：' + r.events.map(function(e) { return e.title; }).join('、') + (v.ok.length ? '；有 ' + v.ok.length + ' 項記憶更正建議，請在下方確認' : ''));
       });
     }).catch(function(e) {
+      diag.result = '失敗：' + e.message;
+      diagSave(diag);
       var cur = loadPending();
       if (cur) {
         cur.attempts = (cur.attempts || 0) + 1;
@@ -2499,28 +2594,6 @@
         else { try { localStorage.setItem(PENDING_KEY, JSON.stringify(cur)); } catch (e2) {} memMsg('❌ 記錄失敗（' + e.message + '），下次開啟網頁會再試一次'); }
       }
     }).then(function() { memProcessing = false; });
-  }
-
-  // 每個月第一次用的時候，把上個月（以前）的事件合併成月摘要
-  function runMonthSummaries(months) {
-    if (!months || !months.length || memMonthBusy) return;
-    memMonthBusy = true;
-    var chain = Promise.resolve();
-    months.forEach(function(m) {
-      chain = chain.then(function() {
-        return cloudQuery({ type: 'events', month: m }).then(function(d) {
-          if (!d || !d.ok || !d.items || !d.items.length) return;
-          var list = d.items.slice(-60).map(function(e) { return '・' + String(e.time).slice(0, 10) + ' ' + (e.title ? e.title + '：' : '') + String(e.summary).slice(0, 160); }).join('\n');
-          var prompt = '以下是學習者在 ' + m + ' 這個月的日語會話事件記錄。請整理成一段 200 字以內的繁體中文「月摘要」：這個月學習者主要聊了哪些話題、提到的重要近況、創作或計畫的進展、還有哪些話題沒聊完。保留專有名詞與日文原詞；不要列單字或文法，也不要寫空泛評語。\n嚴格輸出 JSON：{"summary":""}\n\n事件記錄：\n' + list;
-          return callFlashJson(prompt).then(function(res) {
-            var sm = res && typeof res.summary === 'string' ? res.summary.trim().slice(0, 400) : '';
-            if (!sm) return;
-            return cloudPost({ action: 'setConfig', key: 'month:' + m, value: sm });
-          });
-        });
-      });
-    });
-    chain.catch(function() {}).then(function() { memMonthBusy = false; });
   }
 
   // 開啟頁面時：補做上次沒整理完的對話（例如直接關掉網頁）
@@ -2736,6 +2809,7 @@
     reconnecting = false;
     sessionTranscript = [];
     sessionWords = [];
+    sessionMem = { events: [] };
     sessionRecording = (memoryModeEl.value !== 'off' && memoryRecordEl.checked);
     prepareMemory().then(function() {
       if (activeSession) openSocket(false, false);
