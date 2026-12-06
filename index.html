@@ -95,6 +95,8 @@
   .sys { color: var(--sys); font-size: 12px; line-height: 1.4; background: transparent; font-style: italic; }
   .grab-btn { flex-shrink: 0; margin: 2px 0 0 0; padding: 2px 7px; font-size: 11px; font-weight: 600; background: var(--grab-bg); color: var(--grab-text); border: 1px solid var(--grab-border); border-radius: 5px; line-height: 1.4; }
   .grab-btn:hover { background: var(--grab-hover); }
+  /* 拖曳選取時，只選得到「名字：對話內容」；按鈕、候選詞、系統訊息都選不到 */
+  .line .line-btns, .line .line-btns *, .line .cand-bar, .line .cand-bar *, .line.sys, .line.sys * { -webkit-user-select: none; user-select: none; }
   .line-btns { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; align-items: stretch; }
   .line-btns .grab-btn { margin: 0; }
   .replay-btn { text-align: center; }
@@ -144,6 +146,11 @@
   .fix-item .fix-where { color: var(--muted); font-size: 12px; }
   .fix-item del { background: rgba(220,53,69,0.18); text-decoration: line-through; padding: 0 2px; border-radius: 3px; }
   .fix-item ins { background: rgba(40,167,69,0.22); text-decoration: none; padding: 0 2px; border-radius: 3px; }
+  .key-extra { margin-top: 10px; }
+  .key-extra label { margin-top: 0; }
+  .key-extra-row { display: flex; gap: 8px; align-items: center; }
+  .key-extra-row input { margin-top: 4px; flex: 1; min-width: 0; }
+  .key-extra-row button { margin: 4px 0 0 0; flex-shrink: 0; }
   .speed-row { margin-top: 14px; }
   .speed-row label { display: flex; justify-content: space-between; align-items: center; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
   .speed-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -217,6 +224,9 @@
               <input type="password" id="apiKey3" placeholder="斷線時自動切換">
             </div>
           </div>
+          <div id="extraKeys"></div>
+          <button type="button" id="addKeyBtn" class="btn-gray btn-sm" style="margin-top:8px;">＋ 新增一組 API Key</button>
+          <div class="hint">語音對話從 Key 1 開始，用盡或斷線時依序改用 Key 2、3…；詞條生成與記憶整理等非對話功能，則從編號最大的 Key 開始，用盡時改用前面的（Key 3→2→1），兩邊方向相反，比較不會互相搶額度。</div>
 
           <div class="row-2">
             <div>
@@ -251,16 +261,16 @@
               </select>
             </div>
             <div>
-              <label>詞條生成使用的 Key</label>
+              <label>詞條生成與記憶整理使用的 Key</label>
               <select id="flashKeySel">
-                <option value="auto" selected>自動（依序輪替）</option>
-                <option value="1">只用 Key 1</option>
-                <option value="2">只用 Key 2</option>
-                <option value="3">只用 Key 3</option>
+                <option value="auto" selected>自動（編號由大到小）</option>
+                <option value="1">從 Key 1 開始（往小的換）</option>
+                <option value="2">從 Key 2 開始（往小的換）</option>
+                <option value="3">從 Key 3 開始（往小的換）</option>
               </select>
             </div>
           </div>
-          <div class="hint">語音對話與詞條生成的用量是分開的。免費額度以「專案」為單位計算，指定不同的 Key 要來自不同專案，才有分流的效果。</div>
+          <div class="hint">語音對話與這些非對話功能的用量是分開的。免費額度以「專案」為單位計算，不同的 Key 要來自不同專案，才有分流的效果。</div>
 
           <div class="row-2">
             <div>
@@ -407,6 +417,7 @@
       <div class="vocab-header">
         <span class="vocab-title">📖 單詞／慣用句（<span id="vocabCountDesktop">0</span>）</span>
         <div>
+          <button type="button" class="btn-gray btn-sm" id="vocabSortBtn" title="切換排序">新→舊</button>
           <button type="button" class="btn-gray btn-sm" id="syncNowBtn">同步</button>
           <button type="button" class="btn-gray btn-sm" id="exportVocabBtn">匯出</button>
         </div>
@@ -470,11 +481,86 @@
   var kuroshiroInstance = null;
   var kuroshiroReady = false;
   var vocabItems = [];
+  var vocabNewFirst = true;   // 單字清單預設由新到舊
+  try { if (localStorage.getItem('jp_chat_vocabSort') === 'old') vocabNewFirst = false; } catch (e) {}
 
   mobileVocabToggle.addEventListener('click', function() {
     var collapsed = sideCol.classList.toggle('mobile-collapsed');
     mobileToggleArrow.textContent = collapsed ? '展開 ▼' : '收合 ▲';
   });
+
+  // ---- 多組 API Key（Key 1～3 固定，另外可新增到最多 10 組）----
+  var MAX_KEYS = 10;
+  var extraKeysEl = document.getElementById('extraKeys');
+  var addKeyBtn = document.getElementById('addKeyBtn');
+  function keySlots() {
+    var nums = [], els = document.querySelectorAll('input[id^="apiKey"]');
+    for (var i = 0; i < els.length; i++) { var n = parseInt(els[i].id.slice(6), 10); if (n > 0) nums.push(n); }
+    return nums.sort(function(a, b) { return a - b; });
+  }
+  function saveExtraSlots() {
+    var extra = keySlots().filter(function(n) { return n > 3; });
+    try { localStorage.setItem('jp_chat_extraKeys', JSON.stringify(extra)); } catch (e) {}
+  }
+  function refreshFlashKeyOptions() {
+    var sel = document.getElementById('flashKeySel');
+    var cur = sel.value;
+    sel.innerHTML = '';
+    var o = document.createElement('option');
+    o.value = 'auto'; o.textContent = '自動（編號由大到小）';
+    sel.appendChild(o);
+    keySlots().forEach(function(n) {
+      var op = document.createElement('option');
+      op.value = String(n); op.textContent = '從 Key ' + n + ' 開始（往小的換）';
+      sel.appendChild(op);
+    });
+    sel.value = cur;
+    if (sel.selectedIndex < 0) sel.selectedIndex = 0;
+  }
+  function addKeySlot(n, value) {
+    var exist = document.getElementById('apiKey' + n);
+    if (exist) return exist;
+    var wrap = document.createElement('div');
+    wrap.className = 'key-extra';
+    var label = document.createElement('label');
+    label.textContent = 'API Key ' + n + '（備用，選填）';
+    var row = document.createElement('div');
+    row.className = 'key-extra-row';
+    var input = document.createElement('input');
+    input.type = 'password'; input.id = 'apiKey' + n; input.placeholder = '備用 API Key'; input.autocomplete = 'off';
+    input.value = value || '';
+    input.addEventListener('input', function() { try { localStorage.setItem('jp_chat_apiKey' + n, input.value); } catch (e) {} });
+    var del = document.createElement('button');
+    del.type = 'button'; del.className = 'btn-gray btn-sm'; del.textContent = '✕'; del.title = '移除這一組';
+    del.addEventListener('click', function() {
+      if (input.value.trim() && !confirm('要移除 Key ' + n + ' 嗎？（這組金鑰會從這台裝置清掉）')) return;
+      if (wrap.parentNode) wrap.parentNode.removeChild(wrap);
+      try { localStorage.removeItem('jp_chat_apiKey' + n); } catch (e) {}
+      saveExtraSlots();
+      refreshFlashKeyOptions();
+    });
+    row.appendChild(input); row.appendChild(del); wrap.appendChild(label); wrap.appendChild(row);
+    extraKeysEl.appendChild(wrap);
+    return input;
+  }
+  function nextFreeSlot() { for (var n = 4; n <= MAX_KEYS; n++) { if (!document.getElementById('apiKey' + n)) return n; } return 0; }
+  addKeyBtn.addEventListener('click', function() {
+    var n = nextFreeSlot();
+    if (!n) { alert('最多只能設定 ' + MAX_KEYS + ' 組 API Key'); return; }
+    addKeySlot(n, '');
+    saveExtraSlots();
+    refreshFlashKeyOptions();
+    document.getElementById('apiKey' + n).focus();
+  });
+  function initExtraKeys() {
+    var saved = [];
+    try { saved = JSON.parse(localStorage.getItem('jp_chat_extraKeys') || '[]'); } catch (e) {}
+    saved.sort(function(a, b) { return a - b; }).forEach(function(n) {
+      if (n >= 4 && n <= MAX_KEYS) addKeySlot(n, localStorage.getItem('jp_chat_apiKey' + n) || '');
+    });
+    refreshFlashKeyOptions();
+  }
+  initExtraKeys();   // 要在讀取其他設定之前建立好欄位與選單
 
   var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl', 'memoryMode'];
   function loadSavedSettings() {
@@ -668,7 +754,7 @@
 
   function applySyncData(data) {
     if (data && data.ok && Array.isArray(data.items)) {
-      vocabItems = data.items;
+      vocabItems = data.items.slice().reverse();   // 試算表是由舊到新，反過來才是「新→舊」
       saveLocalVocab();
       renderVocabList();
       vocabSyncStatusEl.textContent = '已與 Google 試算表同步（共 ' + vocabItems.length + ' 筆）';
@@ -799,6 +885,16 @@
     pushToCloud({ action: 'delete', term: term });
   }
 
+  var vocabSortBtn = document.getElementById('vocabSortBtn');
+  function updateVocabSortBtn() { vocabSortBtn.textContent = vocabNewFirst ? '新→舊' : '舊→新'; }
+  vocabSortBtn.addEventListener('click', function() {
+    vocabNewFirst = !vocabNewFirst;
+    try { localStorage.setItem('jp_chat_vocabSort', vocabNewFirst ? 'new' : 'old'); } catch (e) {}
+    updateVocabSortBtn();
+    renderVocabList();
+  });
+  updateVocabSortBtn();
+
   function renderVocabList() {
     document.getElementById('vocabCountDesktop').textContent = vocabItems.length;
     document.getElementById('vocabCountMobile').textContent = vocabItems.length;
@@ -809,7 +905,8 @@
       return;
     }
 
-    vocabItems.forEach(function(item) {
+    var shown = vocabNewFirst ? vocabItems : vocabItems.slice().reverse();
+    shown.forEach(function(item) {
       var wrap = document.createElement('div');
       wrap.className = 'vocab-item';
 
@@ -861,6 +958,7 @@
   // 詞條生成用的文字模型：依序嘗試，遇到「模型已下架／找不到」會自動換下一個
   var FLASH_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.5-flash'];
   var flashModelOk = null; // 記住成功過的模型，下次優先用
+  var flashKeyCooldown = {};   // slot → 冷卻到什麼時候（毫秒時間）
   var FLASH_TIMEOUT_MS = 25000; // 單次請求最多等 25 秒，超過就換下一個模型
 
   function extractFlashText(data) {
@@ -890,13 +988,19 @@
   function callFlashJson(promptText) {
     var keys = collectKeys();
     if (keys.length === 0) return Promise.reject(new Error('請先在設定區填入至少一組 API Key'));
-    // 指定只用某一組 Key：不會偷偷改用其他組，避免把語音對話的額度用掉
+    // 詞條生成、記憶整理、補記對話等「非對話」功能：從選定（或編號最大）的 Key 開始，
+    // 用盡時改用編號更小的（Key 3→2→1）；跟語音對話由小到大切換的方向相反，比較不會互相搶額度
+    keys.sort(function(a, b) { return b.slot - a.slot; });
     var pickKey = document.getElementById('flashKeySel').value;
     if (pickKey !== 'auto') {
-      var wantLabel = 'Key ' + pickKey;
-      keys = keys.filter(function(k) { return k.label === wantLabel; });
-      if (keys.length === 0) return Promise.reject(new Error('你指定詞條生成只用 Key ' + pickKey + '，但這一格還沒填'));
+      var startSlot = parseInt(pickKey, 10);
+      keys = keys.filter(function(k) { return k.slot <= startSlot; });
+      if (keys.length === 0) return Promise.reject(new Error('你設定從 Key ' + pickKey + ' 開始，但 Key 1～' + pickKey + ' 都還沒填'));
     }
+    // 剛剛額度用盡或被拒絕的 Key，先冷卻一陣子（排到最後面），避免每次都白白多打一次
+    var nowMs = Date.now();
+    keys = keys.filter(function(k) { return !(flashKeyCooldown[k.slot] > nowMs); })
+               .concat(keys.filter(function(k) { return flashKeyCooldown[k.slot] > nowMs; }));
 
     // 設定區選的模型排第一，其餘當備援（選的模型被下架或找不到時才會用到）
     var chosenModel = document.getElementById('flashModel').value;
@@ -973,7 +1077,11 @@
 
         var keyProblem = r.status === 401 || r.status === 403 || r.status === 429 ||
                          /API key|API_KEY|PERMISSION_DENIED|RESOURCE_EXHAUSTED|quota/i.test(msg);
-        if (keyProblem) badKeys[ki] = true;
+        if (keyProblem) {
+          badKeys[ki] = true;
+          var quotaLike = r.status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg);
+          flashKeyCooldown[k.slot] = Date.now() + (quotaLike ? 5 : 30) * 60 * 1000;
+        }
         return run(mi, ki + 1);
       });
     }
@@ -1165,13 +1273,12 @@
   function setChatEnabled(flag) { textInput.disabled = !flag; sendTextBtn.disabled = !flag; }
 
   function collectKeys() {
-    var ids = ['apiKey1', 'apiKey2', 'apiKey3'];
     var list = [];
-    for (var i = 0; i < ids.length; i++) {
-      var v = document.getElementById(ids[i]).value.trim();
-      if (v) list.push({ key: v, label: 'Key ' + (i + 1) });
-    }
-    return list;
+    keySlots().forEach(function(n) {
+      var v = document.getElementById('apiKey' + n).value.trim();
+      if (v) list.push({ key: v, label: 'Key ' + n, slot: n });
+    });
+    return list;   // 由小到大（語音對話就是依這個順序切換）
   }
 
   function recordHistory(who, txt) {
@@ -2611,7 +2718,9 @@
 
   function cfgCollect() {
     function v(id) { return document.getElementById(id).value.trim(); }
-    return { keys: [v('apiKey1'), v('apiKey2'), v('apiKey3')], syncUrl: v('syncUrl'), syncToken: v('syncToken') };
+    var slots = keySlots(), max = Math.max(3, slots.length ? slots[slots.length - 1] : 3), keys = [];
+    for (var n = 1; n <= max; n++) { var el = document.getElementById('apiKey' + n); keys.push(el ? el.value.trim() : ''); }
+    return { keys: keys, syncUrl: v('syncUrl'), syncToken: v('syncToken') };
   }
 
   // 把設定檔或連結裡的資料整理成統一格式；格式不對回傳 null
@@ -2621,8 +2730,8 @@
     var url = (o.syncUrl !== undefined) ? o.syncUrl : o.u;
     var tok = (o.syncToken !== undefined) ? o.syncToken : o.t;
     if (!Array.isArray(keys)) return null;
-    var k3 = [];
-    for (var i = 0; i < 3; i++) k3.push(typeof keys[i] === 'string' ? keys[i].trim() : '');
+    var k3 = [], klen = Math.min(MAX_KEYS, Math.max(3, keys.length));
+    for (var i = 0; i < klen; i++) k3.push(typeof keys[i] === 'string' ? keys[i].trim() : '');
     return { keys: k3, syncUrl: typeof url === 'string' ? url.trim() : '', syncToken: typeof tok === 'string' ? tok.trim() : '' };
   }
 
@@ -2638,18 +2747,22 @@
   // 確認後套用：填入欄位並存進 localStorage
   function cfgApply(c, sourceLabel) {
     var lines = [];
-    for (var i = 0; i < 3; i++) lines.push('・Key ' + (i + 1) + '：' + (c.keys[i] ? '…' + c.keys[i].slice(-4) : '（空）'));
+    for (var i = 0; i < c.keys.length; i++) lines.push('・Key ' + (i + 1) + '：' + (c.keys[i] ? '…' + c.keys[i].slice(-4) : '（空）'));
     lines.push('・同步網址：' + (c.syncUrl ? '已設定' : '（空）'));
     lines.push('・同步 Token：' + (c.syncToken ? '已設定' : '（空）'));
     if (!confirm('要從「' + sourceLabel + '」匯入以下設定嗎？\n\n' + lines.join('\n') + '\n\n這會覆蓋目前頁面上對應的欄位。')) {
       cfgMsg('已取消匯入');
       return false;
     }
-    var map = { apiKey1: c.keys[0], apiKey2: c.keys[1], apiKey3: c.keys[2], syncUrl: c.syncUrl, syncToken: c.syncToken };
+    for (var ki = 4; ki <= c.keys.length; ki++) { if (c.keys[ki - 1]) addKeySlot(ki, ''); }
+    var map = { syncUrl: c.syncUrl, syncToken: c.syncToken };
+    c.keys.forEach(function(kv, idx) { if (document.getElementById('apiKey' + (idx + 1))) map['apiKey' + (idx + 1)] = kv; });
     Object.keys(map).forEach(function(id) {
       document.getElementById(id).value = map[id];
       try { localStorage.setItem('jp_chat_' + id, map[id]); } catch (e) {}
     });
+    saveExtraSlots();
+    refreshFlashKeyOptions();
     cfgMsg('✅ 已匯入設定（來源：' + sourceLabel + '）' + (c.syncUrl ? '，正在同步詞庫…' : ''));
     if (c.syncUrl) { syncFromCloud(); pullPrompt(true); }
     return true;
@@ -2707,7 +2820,9 @@
     }
     var c = cfgCollect();
     if (!c.keys.some(Boolean) && !c.syncUrl) { alert('目前沒有可匯出的設定'); return ''; }
-    return base + '#cfg=' + cfgB64Encode(JSON.stringify({ v: 1, k: c.keys, u: c.syncUrl, t: c.syncToken }));
+    var kk = c.keys.slice();
+    while (kk.length > 3 && !kk[kk.length - 1]) kk.pop();
+    return base + '#cfg=' + cfgB64Encode(JSON.stringify({ v: 1, k: kk, u: c.syncUrl, t: c.syncToken }));
   }
 
   document.getElementById('cfgLinkBtn').addEventListener('click', function() {
