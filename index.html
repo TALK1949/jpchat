@@ -151,6 +151,19 @@
   .key-extra-row { display: flex; gap: 8px; align-items: center; }
   .key-extra-row input { margin-top: 4px; flex: 1; min-width: 0; }
   .key-extra-row button { margin: 4px 0 0 0; flex-shrink: 0; }
+  /* 單詞點開後的版面 */
+  .vd-head { font-size: 17px; font-weight: 700; line-height: 2.1; color: var(--text); }
+  .vd-sep { border: 0; border-top: 1px solid var(--dash); margin: 6px 0; }
+  .vd-block { font-size: 13px; line-height: 1.7; color: var(--v-detail-text); white-space: pre-wrap; word-break: break-word; }
+  .vd-ja { font-size: 14px; line-height: 2.1; }
+  .vd-zh { color: var(--muted); }
+  .vd-view-actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .vd-edit { display: none; }
+  .vocab-detail.editing .vd-view { display: none; }
+  .vocab-detail.editing .vd-edit { display: block; }
+  .vd-edit label { margin-top: 8px; font-size: 12px; }
+  .vd-edit label:first-child { margin-top: 0; }
+  .vd-edit .hint { margin-top: 2px; }
   .speed-row { margin-top: 14px; }
   .speed-row label { display: flex; justify-content: space-between; align-items: center; margin: 0 0 2px; font-size: 13px; color: var(--muted); }
   .speed-row label b { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -185,6 +198,8 @@
     .cand-bar { gap: 8px; }
     .vocab-item { padding: 12px 4px; }
     .vocab-term { font-size: 15px; }
+    .vd-head { font-size: 18px; }
+    .vd-block { font-size: 14px; }
     .vocab-meaning { font-size: 14px; }
     .vocab-detail { font-size: 13px; }
   }
@@ -853,6 +868,92 @@
       });
   }
 
+  // ======== 單詞的新格式：讀音／簡單釋義／詳細釋義／例句＋翻譯／同義詞 ========
+  var VSEP = '\n——————\n';
+  // AI 給的讀音標記寫法：{漢字|ひらがな}（只標漢字部分，送假名不標）
+  var RUBY_RE = /\{([^{}|]+)\|([^{}|]+)\}/g;
+  var KANJI_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff々〆ヶ]/;
+  var KANA_ONLY_RE = /^[\u3041-\u3096\u30a1-\u30fa\u30fcー・\s]+$/;
+  // 清理標記：漢字不存在、或讀音不是假名的標記一律拿掉，只留原文字；多餘的括號也清掉
+  function cleanRuby(markup) {
+    var t = String(markup || '').replace(RUBY_RE, function(all, base, reading) {
+      return (KANJI_RE.test(base) && KANA_ONLY_RE.test(reading)) ? '\u0001' + base + '\u0002' + reading.replace(/\s+/g, '') + '\u0003' : base;
+    });
+    t = t.replace(/[{}|]/g, '');   // 殘缺的括號與直線全部拿掉
+    return t.replace(/\u0001/g, '{').replace(/\u0002/g, '|').replace(/\u0003/g, '}');   // 還原合法的標記
+  }
+  function stripRuby(markup) { return String(markup || '').replace(RUBY_RE, '$1').replace(/[{}]/g, ''); }
+  function rubyToHtml(markup) {
+    var out = '', last = 0, m, str = String(markup || '');
+    RUBY_RE.lastIndex = 0;
+    while ((m = RUBY_RE.exec(str)) !== null) {
+      out += escapeHtml(str.slice(last, m.index));
+      out += '<ruby>' + escapeHtml(m[1]) + '<rp>(</rp><rt>' + escapeHtml(m[2]) + '</rt><rp>)</rp></ruby>';
+      last = m.index + m[0].length;
+    }
+    return out + escapeHtml(str.slice(last));
+  }
+
+  // 把 AI 回傳的欄位組成要存進「補充說明」欄的文字（區塊之間用 —————— 分隔）
+  function composeVocabNote(f) {
+    var term = String(f.term || '').trim();
+    var kana = String(f.kana || '').trim();
+    var reading = cleanRuby(f.reading || '');
+    if (!reading || stripRuby(reading).replace(/\s+/g, '') !== term.replace(/\s+/g, '')) reading = term;   // 標記和詞條對不上就不用，避免標錯
+    var head = reading + ((kana && kana !== term && KANA_ONLY_RE.test(kana)) ? '（' + kana + '）' : '');
+    var ja = cleanRuby(f.ja || '');
+    var zh = String(f.zh || '').trim();
+    var syn = (Array.isArray(f.syn) ? f.syn : String(f.syn || '').split(/[、,，;；]/)).map(function(x) { return String(x).trim(); }).filter(Boolean).slice(0, 4);
+    var parts = [head, String(f.detail || '').trim(), ja + (zh ? '\n' + zh : '')];
+    if (syn.length) parts.push('同義詞：' + syn.join('、'));
+    return parts.join(VSEP);
+  }
+  // 解析存起來的補充說明；舊格式（沒有分隔線）回傳 null
+  function parseVocabNote(note) {
+    var t = String(note || '');
+    if (t.indexOf(VSEP) < 0) return null;
+    var parts = t.split(VSEP);
+    if (parts.length < 3) return null;
+    var exLines = String(parts[2]).split('\n');
+    var syn = parts[3] ? String(parts[3]).replace(/^同義詞[：:]\s*/, '') : '';
+    return { head: parts[0], detail: parts[1], ja: exLines[0] || '', zh: exLines.slice(1).join('\n'), syn: syn };
+  }
+  function buildVocabNote(p) {
+    var parts = [p.head, p.detail, p.ja + (p.zh ? '\n' + p.zh : '')];
+    var syn = String(p.syn || '').trim();
+    if (syn) parts.push('同義詞：' + syn);
+    return parts.join(VSEP);
+  }
+  // 純文字版（匯出用）：拿掉標記與分隔線
+  function plainVocabNote(note) {
+    var p = parseVocabNote(note);
+    if (!p) return String(note || '');
+    var lines = [stripRuby(p.head), p.detail, stripRuby(p.ja), p.zh];
+    if (p.syn) lines.push('同義詞：' + p.syn);
+    return lines.filter(Boolean).join('\n');
+  }
+
+  // 要求 AI 輸出的欄位（生成單詞、整句挑詞、自動擷取共用）
+  var VOCAB_FIELDS_SPEC =
+    '"meaning":"10字以內的繁體中文簡短釋義",' +
+    '"reading":"詞條本身的寫法，漢字要標讀音，格式是 {漢字|ひらがな}（例：{覆|おお}う、{絵|え}コンテ；沒有漢字的詞照原樣寫）",' +
+    '"kana":"詞條完整的平假名讀音（例：おおう）",' +
+    '"detail":"繁體中文詳細釋義：詞性、意思、用法與語感，1～2 句",' +
+    '"example_ja":"一句簡單自然的日文例句，漢字同樣用 {漢字|ひらがな} 標讀音（只標漢字部分，送假名不標）",' +
+    '"example_zh":"例句的繁體中文翻譯",' +
+    '"synonyms":["日文同義詞，0～3 個，可以是完整或簡化的說法；沒有就空陣列"]';
+  var VOCAB_RULES = '讀音一定要正確（以標準讀法為準）；detail 不要只是重複簡短釋義；synonyms 只寫日文。';
+
+  // 把 AI 回傳的一筆資料轉成 {meaning, note}；AI 只回舊格式（只有 note）時也能用
+  function aiToVocab(term, o) {
+    o = o || {};
+    var meaning = String(o.meaning || '').trim();
+    if (o.detail || o.example_ja || o.reading || o.kana) {
+      return { meaning: meaning, note: composeVocabNote({ term: term, reading: o.reading, kana: o.kana, detail: o.detail, ja: o.example_ja, zh: o.example_zh, syn: o.synonyms }) };
+    }
+    return { meaning: meaning, note: String(o.note || '') };
+  }
+
   function upsertVocabItem(term, meaning, note, announceInChat) {
     var cleanTerm = String(term || '').trim();
     if (!cleanTerm) return;
@@ -917,25 +1018,86 @@
 
       var detail = document.createElement('div');
       detail.className = 'vocab-detail';
+      var parsed = parseVocabNote(item.note);
+
+      // ---- 檢視：依序是 單詞（讀音）／簡單釋義／詳細釋義／例句與翻譯／同義詞，各自換行並用分隔線隔開 ----
+      var sepHtml = '<hr class="vd-sep">';
+      var viewHtml;
+      if (parsed) {
+        viewHtml = '<div class="vd-head">' + rubyToHtml(parsed.head) + '</div>' + sepHtml +
+          '<div class="vd-block">' + escapeHtml(item.meaning || '') + '</div>' + sepHtml +
+          '<div class="vd-block">' + escapeHtml(parsed.detail) + '</div>' + sepHtml +
+          '<div class="vd-block vd-ja">' + rubyToHtml(parsed.ja) + '</div>' +
+          (parsed.zh ? '<div class="vd-block vd-zh">' + escapeHtml(parsed.zh) + '</div>' : '') +
+          (parsed.syn ? sepHtml + '<div class="vd-block"><b>同義詞</b>：' + escapeHtml(parsed.syn) + '</div>' : '');
+      } else {
+        // 舊格式的單詞：維持原本的文字，按「AI 重新生成」就會變成新格式
+        viewHtml = '<div class="vd-head">' + escapeHtml(item.term) + '</div>' + sepHtml +
+          '<div class="vd-block">' + escapeHtml(item.meaning || '') + '</div>' +
+          (item.note ? sepHtml + '<div class="vd-block">' + escapeHtml(item.note) + '</div>' : '');
+      }
+      var editHtml;
+      if (parsed) {
+        editHtml =
+          '<label>單詞與讀音（漢字上的假名寫成 {漢字|かな}）</label>' +
+          '<input type="text" class="ed-head" value="' + escapeHtml(parsed.head) + '">' +
+          '<label>簡單釋義</label>' +
+          '<input type="text" class="ed-meaning" value="' + escapeHtml(item.meaning || '') + '">' +
+          '<label>詳細釋義</label>' +
+          '<textarea class="ed-detail">' + escapeHtml(parsed.detail) + '</textarea>' +
+          '<label>日文例句</label>' +
+          '<textarea class="ed-ja" style="min-height:44px;">' + escapeHtml(parsed.ja) + '</textarea>' +
+          '<label>中文解釋</label>' +
+          '<input type="text" class="ed-zh" value="' + escapeHtml(parsed.zh) + '">' +
+          '<label>同義詞（用「、」分隔，沒有就留空）</label>' +
+          '<input type="text" class="ed-syn" value="' + escapeHtml(parsed.syn) + '">';
+      } else {
+        editHtml =
+          '<label>簡短中文釋義</label>' +
+          '<input type="text" class="ed-meaning" value="' + escapeHtml(item.meaning || '') + '">' +
+          '<label>補充說明 / 例句</label>' +
+          '<textarea class="ed-note">' + escapeHtml(item.note || '') + '</textarea>';
+      }
       detail.innerHTML =
-        '<label style="margin-top:0;">簡短中文釋義</label>' +
-        '<input type="text" class="edit-meaning" value="' + escapeHtml(item.meaning || '') + '">' +
-        '<label>補充說明 / 例句</label>' +
-        '<textarea class="edit-note">' + escapeHtml(item.note || '') + '</textarea>' +
-        '<div class="vocab-actions">' +
-          '<button type="button" class="btn-blue btn-sm save-edit-btn">儲存修改</button>' +
-          '<button type="button" class="btn-gray btn-sm regen-btn">AI 重新生成</button>' +
-          '<button type="button" class="btn-gray btn-sm del-btn" style="color:var(--del);">刪除</button>' +
-        '</div>';
+        '<div class="vd-view">' + viewHtml +
+          '<div class="vd-view-actions">' +
+            '<button type="button" class="btn-blue btn-sm edit-btn">✎ 編輯</button>' +
+            '<button type="button" class="btn-gray btn-sm regen-btn">AI 重新生成</button>' +
+            '<button type="button" class="btn-gray btn-sm del-btn" style="color:var(--del);">刪除</button>' +
+          '</div></div>' +
+        '<div class="vd-edit">' + editHtml +
+          '<div class="vocab-actions">' +
+            '<button type="button" class="btn-blue btn-sm save-edit-btn">儲存修改</button>' +
+            '<button type="button" class="btn-gray btn-sm cancel-edit-btn">取消</button>' +
+          '</div></div>';
 
       row.addEventListener('click', function() {
         wrap.classList.toggle('open');
       });
 
+      detail.querySelector('.edit-btn').addEventListener('click', function(e) {
+        e.stopPropagation();
+        detail.classList.add('editing');
+      });
+      detail.querySelector('.cancel-edit-btn').addEventListener('click', function(e) {
+        e.stopPropagation();
+        detail.classList.remove('editing');
+      });
       detail.querySelector('.save-edit-btn').addEventListener('click', function(e) {
         e.stopPropagation();
-        var newM = detail.querySelector('.edit-meaning').value.trim();
-        var newN = detail.querySelector('.edit-note').value.trim();
+        var newM = detail.querySelector('.ed-meaning').value.trim();
+        var newN;
+        if (parsed) {
+          newN = buildVocabNote({
+            head: cleanRuby(detail.querySelector('.ed-head').value.trim()) || item.term,
+            detail: detail.querySelector('.ed-detail').value.trim(),
+            ja: cleanRuby(detail.querySelector('.ed-ja').value.trim()),
+            zh: detail.querySelector('.ed-zh').value.trim(),
+            syn: detail.querySelector('.ed-syn').value.trim()
+          });
+        } else {
+          newN = detail.querySelector('.ed-note').value.trim();
+        }
         upsertVocabItem(item.term, newM, newN, false);
       });
 
@@ -1096,13 +1258,14 @@
       btnEl.textContent = '生成中…';
     }
 
-    var prompt = '請針對以下日文單詞、慣用句或句子提供簡明解釋，並嚴格只輸出 JSON 格式：\n' +
-      '{"meaning":"10字以內的繁體中文簡短釋義","note":"簡短的日文讀音、用法與1句自然例句（附繁體中文翻譯）"}\n' +
+    var prompt = '請針對以下日文單詞、慣用句或句子提供解釋，並嚴格只輸出 JSON 格式：\n' +
+      '{' + VOCAB_FIELDS_SPEC + '}\n' + VOCAB_RULES + '\n' +
       '詞條：' + term;
 
     return callFlashJson(prompt)
       .then(function(parsed) {
-        upsertVocabItem(term, parsed.meaning || '', parsed.note || '', !!announceInChat);
+        var v = aiToVocab(term, parsed);
+        upsertVocabItem(term, v.meaning, v.note, !!announceInChat);
         if (btnEl === manualAddBtn) manualTermInput.value = '';
       })
       .catch(function(err) {
@@ -1127,7 +1290,7 @@
       '請從對話中判斷學習者真正想學習收錄的「日文核心詞條」（可以是單詞、慣用句或短句，去掉「〜って何」「〜ってどういう意味」等提問外殼），並整理解釋。\n' +
       '如果對話中沒有明確值得收錄的日文詞條，請回傳 {"items":[]}。\n' +
       '嚴格輸出 JSON 格式：\n' +
-      '{"items":[{"term":"日文詞條（原形或慣用說法）","meaning":"10字以內繁體中文釋義","note":"日文讀音、語氣用法與1句例句（附繁體中文翻譯）"}]}\n\n' +
+      '{"items":[{"term":"日文詞條（原形或慣用說法）",' + VOCAB_FIELDS_SPEC + '}]}\n' + VOCAB_RULES + '\n\n' +
       '學習者說：' + userText + '\n' +
       'AI 回覆：' + aiText;
 
@@ -1135,7 +1298,8 @@
       if (res && Array.isArray(res.items)) {
         res.items.forEach(function(it) {
           if (it && it.term) {
-            upsertVocabItem(it.term, it.meaning || '', it.note || '', true);
+            var v = aiToVocab(it.term, it);
+            upsertVocabItem(it.term, v.meaning, v.note, true);
           }
         });
       }
@@ -1175,7 +1339,7 @@
       '3. 其他中高級單詞。\n' +
       '不要因為詞看起來簡單、或是片假名外來語就排除。最多挑 5 個，依重要性排序；term 請用句中原樣（片假名詞照原樣，動詞可用原形）。\n' +
       '嚴格輸出 JSON 格式：\n' +
-      '{"items":[{"term":"日文詞條","meaning":"10字以內繁體中文釋義","note":"日文讀音、用法與1句例句（附繁體中文翻譯）"}]}\n' +
+      '{"items":[{"term":"日文詞條",' + VOCAB_FIELDS_SPEC + '}]}\n' + VOCAB_RULES + '\n' +
       '句子：' + rawSentence;
 
     callFlashJson(prompt)
@@ -1186,7 +1350,8 @@
           return;
         }
         if (list.length === 1) {
-          upsertVocabItem(list[0].term, list[0].meaning || '', list[0].note || '', true);
+          var v1 = aiToVocab(list[0].term, list[0]);
+          upsertVocabItem(list[0].term, v1.meaning, v1.note, true);
           return;
         }
         var oldBar = lineEl.querySelector('.cand-bar');
@@ -1207,7 +1372,8 @@
           chip.textContent = '＋ ' + it.term + (it.meaning ? '（' + it.meaning + '）' : '');
           chip.addEventListener('click', function() {
             if (chip.classList.contains('saved')) return;
-            upsertVocabItem(it.term, it.meaning || '', it.note || '', true);
+            var vc = aiToVocab(it.term, it);
+            upsertVocabItem(it.term, vc.meaning, vc.note, true);
             chip.classList.add('saved');
             chip.textContent = '✓ 已收錄 ' + it.term;
           });
@@ -1247,7 +1413,7 @@
       return;
     }
     var lines = vocabItems.map(function(it) {
-      return '【' + it.term + '】 ' + it.meaning + (it.note ? '\n  ' + it.note : '');
+      return '【' + it.term + '】 ' + it.meaning + (it.note ? '\n' + plainVocabNote(it.note).split('\n').map(function(l) { return '  ' + l; }).join('\n') : '');
     });
     var blob = new Blob([lines.join('\n\n')], { type: 'text/plain;charset=utf-8' });
     var a = document.createElement('a');
