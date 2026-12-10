@@ -894,14 +894,124 @@
     return out + escapeHtml(str.slice(last));
   }
 
+  // ---- 用「完整讀音」自動算出每個漢字上方的假名（不靠 AI 自己切，AI 常把送假名切錯，例如「儚い」少了「な」）----
+  var PUNCT_RE = /[\s\u3000。、，．,.!?！？「」『』（）()［］\[\]【】・…～〜:：;；"'“”‘’\-－―—*＊\/／]/;
+  var PUNCT_G = new RegExp(PUNCT_RE.source, 'g');
+  function kataToHira(t) { return String(t).replace(/[\u30a1-\u30f6]/g, function(c) { return String.fromCharCode(c.charCodeAt(0) - 0x60); }); }
+  function isKanaChar(c) { return /[\u3041-\u3096\u30a1-\u30fa\u30fc]/.test(c); }
+  function charType(c) { return PUNCT_RE.test(c) ? 'P' : (isKanaChar(c) ? 'A' : 'K'); }
+  // text：含漢字的日文；reading：它的完整讀音。對得上回傳 {漢字|かな} 標記，對不上回傳 null
+  function alignRuby(text, reading) {
+    text = String(text || '');
+    var R = kataToHira(String(reading || '')).replace(PUNCT_G, '');
+    if (!text || !R) return null;
+    var tokens = [], i = 0;
+    while (i < text.length) {
+      var ty = charType(text.charAt(i)), j = i + 1;
+      while (j < text.length && charType(text.charAt(j)) === ty) j++;
+      tokens.push({ type: ty, s: text.slice(i, j) });
+      i = j;
+    }
+    var memo = {};
+    // 假名部分必須原樣出現在讀音裡（當作定位點），漢字部分吃掉中間剩下的假名
+    function go(ti, ri) {
+      var key = ti + ':' + ri;
+      if (Object.prototype.hasOwnProperty.call(memo, key)) return memo[key];
+      var res = null;
+      if (ti === tokens.length) {
+        res = (ri === R.length) ? [] : null;
+      } else {
+        var tk = tokens[ti];
+        if (tk.type === 'P') res = go(ti + 1, ri);
+        else if (tk.type === 'A') {
+          var h = kataToHira(tk.s);
+          if (R.substr(ri, h.length) === h) res = go(ti + 1, ri + h.length);
+        } else {
+          for (var n = 1; ri + n <= R.length; n++) {
+            var rest = go(ti + 1, ri + n);
+            if (rest) { res = [R.substr(ri, n)].concat(rest); break; }
+          }
+        }
+      }
+      memo[key] = res;
+      return res;
+    }
+    var chunks = go(0, 0);
+    if (!chunks) return null;
+    var k = 0, out = '';
+    tokens.forEach(function(tk) {
+      if (tk.type !== 'K') { out += tk.s; return; }
+      var rd = chunks[k++];
+      out += (KANJI_RE.test(tk.s) && KANA_ONLY_RE.test(rd)) ? '{' + tk.s + '|' + rd + '}' : tk.s;
+    });
+    return out;
+  }
+  // 把標記還原成整句讀音（平假名）
+  function markupToKana(markup) {
+    return kataToHira(String(markup || '').replace(RUBY_RE, '$2').replace(/[{}|]/g, '')).replace(PUNCT_G, '');
+  }
+  function splitHead(head) {
+    var m = /^([\s\S]*?)（([^（）]*)）\s*$/.exec(String(head || ''));
+    return m ? { main: m[1], kana: m[2].trim() } : { main: String(head || ''), kana: '' };
+  }
+  // 單詞那一行：標記跟括號裡的讀音對不上時（舊資料常見），用讀音重新算一次
+  function fixHeadMarkup(head) {
+    var h = splitHead(head), plain = stripRuby(h.main);
+    if (!h.kana || !KANJI_RE.test(plain) || !KANA_ONLY_RE.test(h.kana)) return head;
+    if (markupToKana(h.main) === kataToHira(h.kana).replace(PUNCT_G, '')) return head;
+    var re = alignRuby(plain, h.kana);
+    return re ? re + '（' + h.kana + '）' : head;
+  }
+  // 舊資料的例句：AI 常把「儚い」標成「はか」（少了「な」）。例句裡有和單詞同一個漢字、
+  // 而且讀音正好是單詞（已校正）讀音的前半段時，補回被截掉的部分
+  function fixJaMarkup(ja, head) {
+    var map = {}, m, re = new RegExp(RUBY_RE.source, 'g'), hm = fixHeadMarkup(head);
+    while ((m = re.exec(hm)) !== null) map[m[1]] = m[2];
+    return String(ja || '').replace(RUBY_RE, function(all, base, rd) {
+      var full = map[base];
+      return (full && full !== rd && full.indexOf(rd) === 0 && full.length - rd.length <= 2) ? '{' + base + '|' + full + '}' : all;
+    });
+  }
+  // 單詞那一行：詞條（有漢字就標假名）＋（讀音）
+  function buildHead(term, kana, aiMarkup) {
+    term = String(term || '').trim();
+    kana = String(kana || '').trim();
+    if (!KANA_ONLY_RE.test(kana)) kana = '';
+    var main = term;
+    if (KANJI_RE.test(term)) {
+      if (kana) main = alignRuby(term, kana) || term;
+      else { var r = cleanRuby(aiMarkup || ''); if (r && stripRuby(r).replace(/\s+/g, '') === term.replace(/\s+/g, '')) main = r; }
+    }
+    return main + ((kana && kataToHira(kana) !== kataToHira(term)) ? '（' + kana + '）' : '');
+  }
+  // 例句：有整句讀音就自動標；對不上就顯示純文字並附上整句讀音
+  function buildSentenceMarkup(ja, jaKana) {
+    var raw = String(ja || '').trim(), plain = stripRuby(raw);
+    if (!plain) return '';
+    var kana = String(jaKana || '').trim();
+    if (kana && KANJI_RE.test(plain)) {
+      var m = alignRuby(plain, kana);
+      return m || (plain + '（' + kana + '）');
+    }
+    return kana ? plain : cleanRuby(raw);
+  }
+  // 簡單釋義：只留 1～3 個簡單詞語並排（用「、」分隔），太長的句子型解釋會被截短
+  function cleanMeaning(m) {
+    var t = String(m || '').replace(/[,，;；\/／]/g, '、').replace(/\s*、\s*/g, '、').replace(/\s+/g, ' ').trim();
+    var parts = t.split('、').filter(Boolean).slice(0, 3), acc = '';   // 最多 3 個詞
+    for (var i = 0; i < parts.length; i++) {
+      var next = acc ? acc + '、' + parts[i] : parts[i];
+      if (next.length > 14) break;
+      acc = next;
+    }
+    return acc || t.slice(0, 14);
+  }
+
   // 把 AI 回傳的欄位組成要存進「補充說明」欄的文字（區塊之間用 —————— 分隔）
   function composeVocabNote(f) {
     var term = String(f.term || '').trim();
-    var kana = String(f.kana || '').trim();
-    var reading = cleanRuby(f.reading || '');
-    if (!reading || stripRuby(reading).replace(/\s+/g, '') !== term.replace(/\s+/g, '')) reading = term;   // 標記和詞條對不上就不用，避免標錯
-    var head = reading + ((kana && kana !== term && KANA_ONLY_RE.test(kana)) ? '（' + kana + '）' : '');
-    var ja = cleanRuby(f.ja || '');
+    var head = buildHead(term, f.kana, f.reading);
+    var ja = buildSentenceMarkup(f.ja, f.jaKana);
     var zh = String(f.zh || '').trim();
     var syn = (Array.isArray(f.syn) ? f.syn : String(f.syn || '').split(/[、,，;；]/)).map(function(x) { return String(x).trim(); }).filter(Boolean).slice(0, 4);
     var parts = [head, String(f.detail || '').trim(), ja + (zh ? '\n' + zh : '')];
@@ -935,11 +1045,11 @@
 
   // 要求 AI 輸出的欄位（生成單詞、整句挑詞、自動擷取共用）
   var VOCAB_FIELDS_SPEC =
-    '"meaning":"10字以內的繁體中文簡短釋義",' +
-    '"reading":"詞條本身的寫法，漢字要標讀音，格式是 {漢字|ひらがな}（例：{覆|おお}う、{絵|え}コンテ；沒有漢字的詞照原樣寫）",' +
-    '"kana":"詞條完整的平假名讀音（例：おおう）",' +
+    '"meaning":"簡單釋義：用 1～3 個簡單的繁體中文詞語並排，用「、」分隔（例：迷戀、沉迷；短暫、虛幻），每個詞 2～4 個字，不要寫成句子或解釋",' +
+    '"kana":"詞條完整的讀音，用平假名（原本是片假名的外來語維持片假名）",' +
     '"detail":"繁體中文詳細釋義：詞性、意思、用法與語感，1～2 句",' +
-    '"example_ja":"一句簡單自然的日文例句，漢字同樣用 {漢字|ひらがな} 標讀音（只標漢字部分，送假名不標）",' +
+    '"example_ja":"一句簡單自然的日文例句（不要標任何讀音）",' +
+    '"example_kana":"例句完整的讀音，全部用平假名（原本是片假名的外來語維持片假名），不要空格，標點可以省略",' +
     '"example_zh":"例句的繁體中文翻譯",' +
     '"synonyms":["日文同義詞，0～3 個，可以是完整或簡化的說法；沒有就空陣列"]';
   var VOCAB_RULES = '讀音一定要正確（以標準讀法為準）；detail 不要只是重複簡短釋義；synonyms 只寫日文。';
@@ -947,11 +1057,32 @@
   // 把 AI 回傳的一筆資料轉成 {meaning, note}；AI 只回舊格式（只有 note）時也能用
   function aiToVocab(term, o) {
     o = o || {};
-    var meaning = String(o.meaning || '').trim();
+    var meaning = cleanMeaning(o.meaning);
     if (o.detail || o.example_ja || o.reading || o.kana) {
-      return { meaning: meaning, note: composeVocabNote({ term: term, reading: o.reading, kana: o.kana, detail: o.detail, ja: o.example_ja, zh: o.example_zh, syn: o.synonyms }) };
+      return { meaning: meaning, note: composeVocabNote({ term: term, reading: o.reading, kana: o.kana, detail: o.detail, ja: o.example_ja, jaKana: o.example_kana, zh: o.example_zh, syn: o.synonyms }) };
     }
     return { meaning: meaning, note: String(o.note || '') };
+  }
+
+  // 改單詞本身（改名）：位置不變；已有同名單詞會先問；雲端也一併改
+  function renameVocabItem(oldTerm, newTerm, meaning, note) {
+    var cleanNew = String(newTerm || '').trim();
+    if (!cleanNew || cleanNew === oldTerm) return false;
+    var dup = vocabItems.some(function(it) { return it.term === cleanNew; });
+    if (dup && !confirm('已經有「' + cleanNew + '」這個單詞了，要用目前的內容覆蓋它嗎？（原本的「' + oldTerm + '」會被取代）')) return false;
+    var item = { term: cleanNew, meaning: meaning, note: note, updatedAt: new Date().toLocaleString('zh-TW') };
+    var next = [], placed = false;
+    vocabItems.forEach(function(it) {
+      if (it.term === oldTerm) { next.push(item); placed = true; }
+      else if (it.term !== cleanNew) next.push(it);
+    });
+    if (!placed) next.unshift(item);
+    vocabItems = next;
+    saveLocalVocab();
+    renderVocabList();
+    pushToCloud({ action: 'upsert', term: cleanNew, meaning: meaning, note: note });
+    pushToCloud({ action: 'delete', term: oldTerm });
+    return true;
   }
 
   function upsertVocabItem(term, meaning, note, announceInChat) {
@@ -1024,10 +1155,10 @@
       var sepHtml = '<hr class="vd-sep">';
       var viewHtml;
       if (parsed) {
-        viewHtml = '<div class="vd-head">' + rubyToHtml(parsed.head) + '</div>' + sepHtml +
+        viewHtml = '<div class="vd-head">' + rubyToHtml(fixHeadMarkup(parsed.head)) + '</div>' + sepHtml +
           '<div class="vd-block">' + escapeHtml(item.meaning || '') + '</div>' + sepHtml +
           '<div class="vd-block">' + escapeHtml(parsed.detail) + '</div>' + sepHtml +
-          '<div class="vd-block vd-ja">' + rubyToHtml(parsed.ja) + '</div>' +
+          '<div class="vd-block vd-ja">' + rubyToHtml(fixJaMarkup(parsed.ja, parsed.head)) + '</div>' +
           (parsed.zh ? '<div class="vd-block vd-zh">' + escapeHtml(parsed.zh) + '</div>' : '') +
           (parsed.syn ? sepHtml + '<div class="vd-block"><b>同義詞</b>：' + escapeHtml(parsed.syn) + '</div>' : '');
       } else {
@@ -1037,22 +1168,30 @@
           (item.note ? sepHtml + '<div class="vd-block">' + escapeHtml(item.note) + '</div>' : '');
       }
       var editHtml;
+      var headParts = parsed ? splitHead(parsed.head) : null;
+      var hasJaRuby = parsed && /\{[^{}|]+\|[^{}|]+\}/.test(parsed.ja);
       if (parsed) {
         editHtml =
-          '<label>單詞與讀音（漢字上的假名寫成 {漢字|かな}）</label>' +
-          '<input type="text" class="ed-head" value="' + escapeHtml(parsed.head) + '">' +
+          '<label>單詞</label>' +
+          '<input type="text" class="ed-term" value="' + escapeHtml(item.term) + '">' +
+          '<label>讀音（平假名，漢字上的假名會依這個自動標）</label>' +
+          '<input type="text" class="ed-kana" value="' + escapeHtml(headParts.kana) + '">' +
           '<label>簡單釋義</label>' +
           '<input type="text" class="ed-meaning" value="' + escapeHtml(item.meaning || '') + '">' +
           '<label>詳細釋義</label>' +
           '<textarea class="ed-detail">' + escapeHtml(parsed.detail) + '</textarea>' +
           '<label>日文例句</label>' +
-          '<textarea class="ed-ja" style="min-height:44px;">' + escapeHtml(parsed.ja) + '</textarea>' +
+          '<textarea class="ed-ja" style="min-height:44px;">' + escapeHtml(stripRuby(parsed.ja)) + '</textarea>' +
+          '<label>例句讀音（平假名；留空就不標假名）</label>' +
+          '<input type="text" class="ed-jakana" value="' + escapeHtml(hasJaRuby ? markupToKana(fixJaMarkup(parsed.ja, parsed.head)) : '') + '">' +
           '<label>中文解釋</label>' +
           '<input type="text" class="ed-zh" value="' + escapeHtml(parsed.zh) + '">' +
           '<label>同義詞（用「、」分隔，沒有就留空）</label>' +
           '<input type="text" class="ed-syn" value="' + escapeHtml(parsed.syn) + '">';
       } else {
         editHtml =
+          '<label>單詞</label>' +
+          '<input type="text" class="ed-term" value="' + escapeHtml(item.term) + '">' +
           '<label>簡短中文釋義</label>' +
           '<input type="text" class="ed-meaning" value="' + escapeHtml(item.meaning || '') + '">' +
           '<label>補充說明 / 例句</label>' +
@@ -1085,20 +1224,23 @@
       });
       detail.querySelector('.save-edit-btn').addEventListener('click', function(e) {
         e.stopPropagation();
+        var newTerm = detail.querySelector('.ed-term').value.trim() || item.term;
         var newM = detail.querySelector('.ed-meaning').value.trim();
         var newN;
         if (parsed) {
+          var kana = detail.querySelector('.ed-kana').value.trim();
           newN = buildVocabNote({
-            head: cleanRuby(detail.querySelector('.ed-head').value.trim()) || item.term,
+            head: buildHead(newTerm, kana),
             detail: detail.querySelector('.ed-detail').value.trim(),
-            ja: cleanRuby(detail.querySelector('.ed-ja').value.trim()),
+            ja: buildSentenceMarkup(detail.querySelector('.ed-ja').value, detail.querySelector('.ed-jakana').value),
             zh: detail.querySelector('.ed-zh').value.trim(),
             syn: detail.querySelector('.ed-syn').value.trim()
           });
         } else {
           newN = detail.querySelector('.ed-note').value.trim();
         }
-        upsertVocabItem(item.term, newM, newN, false);
+        if (newTerm !== item.term) renameVocabItem(item.term, newTerm, newM, newN);
+        else upsertVocabItem(item.term, newM, newN, false);
       });
 
       detail.querySelector('.regen-btn').addEventListener('click', function(e) {
