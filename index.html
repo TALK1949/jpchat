@@ -154,6 +154,7 @@
   /* 單詞點開後的版面 */
   .vd-head { font-size: 17px; font-weight: 700; line-height: 2.1; color: var(--text); }
   .vd-sep { border: 0; border-top: 1px solid var(--dash); margin: 6px 0; }
+  .vd-speak { margin: 0 0 0 8px; padding: 2px 8px; min-height: 0; font-size: 14px; line-height: 1.6; background: var(--gray-bg); color: var(--gray-text); border-radius: 14px; vertical-align: middle; }
   .vd-block { font-size: 13px; line-height: 1.7; color: var(--v-detail-text); white-space: pre-wrap; word-break: break-word; }
   .vd-ja { font-size: 14px; line-height: 2.1; }
   .vd-zh { color: var(--muted); }
@@ -1085,6 +1086,34 @@
     return true;
   }
 
+  // ---- 朗讀：用瀏覽器內建語音（Chrome／Android 會用 Google 日語語音），不花 API 額度 ----
+  var speakingBtn = null;
+  function pickJaVoice() {
+    var vs = (window.speechSynthesis && window.speechSynthesis.getVoices && window.speechSynthesis.getVoices()) || [];
+    var ja = vs.filter(function(v) { return /^ja([-_]|$)/i.test(v.lang); });
+    var google = ja.filter(function(v) { return /google/i.test(v.name); });
+    return { voice: google[0] || ja[0] || null, total: vs.length };
+  }
+  function speakJa(text, btn) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { vocabSyncStatusEl.textContent = '這個瀏覽器不支援朗讀'; return; }
+    var same = speakingBtn === btn;
+    window.speechSynthesis.cancel();
+    if (speakingBtn) { speakingBtn.textContent = '🔊'; speakingBtn = null; }
+    if (same) return;   // 播放中再按一次 = 停止
+    var t = String(text || '').trim();
+    if (!t) return;
+    var u = new window.SpeechSynthesisUtterance(t);
+    u.lang = 'ja-JP';
+    var pick = pickJaVoice();
+    if (pick.voice) u.voice = pick.voice;
+    else if (pick.total > 0) vocabSyncStatusEl.textContent = '找不到日語語音，可能會用預設語音念；請到系統設定安裝日語語音（例如 Google 文字轉語音）';
+    u.rate = currentRate();   // 跟語速拉桿共用
+    u.onend = u.onerror = function() { if (speakingBtn === btn) { btn.textContent = '🔊'; speakingBtn = null; } };
+    speakingBtn = btn;
+    btn.textContent = '⏹';
+    window.speechSynthesis.speak(u);
+  }
+
   function upsertVocabItem(term, meaning, note, announceInChat) {
     var cleanTerm = String(term || '').trim();
     if (!cleanTerm) return;
@@ -1155,15 +1184,15 @@
       var sepHtml = '<hr class="vd-sep">';
       var viewHtml;
       if (parsed) {
-        viewHtml = '<div class="vd-head">' + rubyToHtml(fixHeadMarkup(parsed.head)) + '</div>' + sepHtml +
+        viewHtml = '<div class="vd-head">' + rubyToHtml(fixHeadMarkup(parsed.head)) + '<button type="button" class="vd-speak" data-say="' + escapeHtml(item.term) + '">🔊</button></div>' + sepHtml +
           '<div class="vd-block">' + escapeHtml(item.meaning || '') + '</div>' + sepHtml +
           '<div class="vd-block">' + escapeHtml(parsed.detail) + '</div>' + sepHtml +
-          '<div class="vd-block vd-ja">' + rubyToHtml(fixJaMarkup(parsed.ja, parsed.head)) + '</div>' +
+          '<div class="vd-block vd-ja">' + rubyToHtml(fixJaMarkup(parsed.ja, parsed.head)) + '<button type="button" class="vd-speak" data-say="' + escapeHtml(stripRuby(parsed.ja).replace(/（[^（）]*）$/, '')) + '">🔊</button></div>' +
           (parsed.zh ? '<div class="vd-block vd-zh">' + escapeHtml(parsed.zh) + '</div>' : '') +
           (parsed.syn ? sepHtml + '<div class="vd-block"><b>同義詞</b>：' + escapeHtml(parsed.syn) + '</div>' : '');
       } else {
         // 舊格式的單詞：維持原本的文字，按「AI 重新生成」就會變成新格式
-        viewHtml = '<div class="vd-head">' + escapeHtml(item.term) + '</div>' + sepHtml +
+        viewHtml = '<div class="vd-head">' + escapeHtml(item.term) + '<button type="button" class="vd-speak" data-say="' + escapeHtml(item.term) + '">🔊</button></div>' + sepHtml +
           '<div class="vd-block">' + escapeHtml(item.meaning || '') + '</div>' +
           (item.note ? sepHtml + '<div class="vd-block">' + escapeHtml(item.note) + '</div>' : '');
       }
@@ -1212,6 +1241,13 @@
 
       row.addEventListener('click', function() {
         wrap.classList.toggle('open');
+      });
+
+      detail.querySelectorAll('.vd-speak').forEach(function(b) {
+        b.addEventListener('click', function(e) {
+          e.stopPropagation();
+          speakJa(b.getAttribute('data-say'), b);
+        });
       });
 
       detail.querySelector('.edit-btn').addEventListener('click', function(e) {
