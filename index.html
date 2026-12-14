@@ -153,6 +153,9 @@
   .key-extra-row button { margin: 4px 0 0 0; flex-shrink: 0; }
   /* 單詞點開後的版面 */
   .vd-head { font-size: 17px; font-weight: 700; line-height: 2.1; color: var(--text); }
+  .vocab-domain { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .vocab-domain select { flex: 0 1 auto; width: auto; max-width: 100%; margin-top: 0; font-size: 13px; padding: 7px 9px; }
+  .vocab-domain input { flex: 1 1 150px; min-width: 0; margin-top: 0; font-size: 13px; padding: 7px 9px; }
   .vd-sep { border: 0; border-top: 1px solid var(--dash); margin: 6px 0; }
   .vd-speak { margin: 0 0 0 8px; padding: 2px 8px; min-height: 0; font-size: 14px; line-height: 1.6; background: var(--gray-bg); color: var(--gray-text); border-radius: 14px; vertical-align: middle; }
   .vd-block { font-size: 13px; line-height: 1.7; color: var(--v-detail-text); white-space: pre-wrap; word-break: break-word; }
@@ -287,6 +290,8 @@
             </div>
           </div>
           <div class="hint">語音對話與這些非對話功能的用量是分開的。免費額度以「專案」為單位計算，不同的 Key 要來自不同專案，才有分流的效果。</div>
+          <label>預設領域（解釋單詞時優先採用這個領域的意思，可留空）</label>
+          <input type="text" id="defaultDomain" placeholder="例：動畫製作專業、日本動畫產業用語">
 
           <div class="row-2">
             <div>
@@ -444,7 +449,14 @@
         <input type="text" id="manualTermInput" placeholder="輸入日文單詞或慣用句…">
         <button type="button" class="btn-blue btn-sm" id="manualAddBtn">AI 生成解釋</button>
       </div>
-      <div class="hint">點選下方詞條可看詳細說明、修改、重新生成或刪除。</div>
+      <div class="vocab-domain">
+        <select id="domainMode" title="解釋單詞時採用的領域（對話中自動收錄的單詞也會套用）">
+          <option value="default">領域：預設</option>
+          <option value="general">領域：一般生活用法</option>
+        </select>
+        <input type="text" id="domainHint" placeholder="這次的提示（選填），例：在分鏡製作中的意思">
+      </div>
+      <div class="hint">點選下方詞條可看詳細說明、修改、重新生成或刪除。想換個意思時，先填上面的提示，再按該詞的「AI 重新生成」。領域選擇也會套用到對話中自動收錄的單詞。</div>
 
       <div id="vocabList"></div>
     </div>
@@ -578,7 +590,7 @@
   }
   initExtraKeys();   // 要在讀取其他設定之前建立好欄位與選單
 
-  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl', 'memoryMode'];
+  var persistIds = ['apiKey1', 'apiKey2', 'apiKey3', 'voiceSelect', 'modelName', 'flashModel', 'flashKeySel', 'speedSlider', 'syncUrl', 'syncToken', 'sysPrompt', 'shareBaseUrl', 'memoryMode', 'defaultDomain', 'domainMode'];
   function loadSavedSettings() {
     persistIds.forEach(function(id) {
       var val = localStorage.getItem('jp_chat_' + id);
@@ -1086,6 +1098,24 @@
     return true;
   }
 
+  // ---- 解釋單詞時的領域：預設領域／一般生活／這次的提示（對話中自動收錄也套用領域選擇）----
+  var defaultDomainEl = document.getElementById('defaultDomain');
+  var domainModeEl = document.getElementById('domainMode');
+  var domainHintEl = document.getElementById('domainHint');
+  function refreshDomainLabels() {
+    domainModeEl.options[0].textContent = '領域：預設（' + (defaultDomainEl.value.trim() || '未設定') + '）';
+  }
+  defaultDomainEl.addEventListener('input', refreshDomainLabels);
+  refreshDomainLabels();
+  function domainInstruction(hint, forAuto) {
+    var h = String(hint || '').trim(), dd = defaultDomainEl.value.trim(), t = '';
+    if (h) t = '使用者的提示：「' + h + '」。請依這個提示的領域或情境來解釋這個詞。';
+    else if (domainModeEl.value === 'general') t = '請依一般日常生活的用法來解釋，不要套用專業領域的特殊意思。';
+    else if (dd) t = '預設領域：' + dd + '。如果這個詞在該領域有專門的意思或用法，請以該領域的意思為主（一般意思可以在詳細釋義裡簡短補充）；如果這個詞和該領域無關，就照一般用法解釋。';
+    if (t && forAuto) t += '對話中 AI 已經說明過的意思優先，領域只是輔助。';
+    return t ? t + '\n' : '';
+  }
+
   // ---- 朗讀：用瀏覽器內建語音（Chrome／Android 會用 Google 日語語音），不花 API 額度 ----
   var speakingBtn = null;
   function pickJaVoice() {
@@ -1438,12 +1468,14 @@
 
     var prompt = '請針對以下日文單詞、慣用句或句子提供解釋，並嚴格只輸出 JSON 格式：\n' +
       '{' + VOCAB_FIELDS_SPEC + '}\n' + VOCAB_RULES + '\n' +
+      domainInstruction(domainHintEl.value, false) +
       '詞條：' + term;
 
     return callFlashJson(prompt)
       .then(function(parsed) {
         var v = aiToVocab(term, parsed);
         upsertVocabItem(term, v.meaning, v.note, !!announceInChat);
+        domainHintEl.value = '';   // 提示只用一次
         if (btnEl === manualAddBtn) manualTermInput.value = '';
       })
       .catch(function(err) {
@@ -1469,6 +1501,7 @@
       '如果對話中沒有明確值得收錄的日文詞條，請回傳 {"items":[]}。\n' +
       '嚴格輸出 JSON 格式：\n' +
       '{"items":[{"term":"日文詞條（原形或慣用說法）",' + VOCAB_FIELDS_SPEC + '}]}\n' + VOCAB_RULES + '\n\n' +
+      domainInstruction('', true) +
       '學習者說：' + userText + '\n' +
       'AI 回覆：' + aiText;
 
@@ -1518,6 +1551,7 @@
       '不要因為詞看起來簡單、或是片假名外來語就排除。最多挑 5 個，依重要性排序；term 請用句中原樣（片假名詞照原樣，動詞可用原形）。\n' +
       '嚴格輸出 JSON 格式：\n' +
       '{"items":[{"term":"日文詞條",' + VOCAB_FIELDS_SPEC + '}]}\n' + VOCAB_RULES + '\n' +
+      domainInstruction('', false) +
       '句子：' + rawSentence;
 
     callFlashJson(prompt)
