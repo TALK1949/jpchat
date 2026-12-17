@@ -1077,6 +1077,21 @@
     return { meaning: meaning, note: String(o.note || '') };
   }
 
+  // AI 有時會把結果包在陣列或另一層物件裡：拆開取出真正的內容
+  function unwrapVocabReply(p) {
+    var o = p;
+    for (var i = 0; i < 3; i++) {
+      if (Array.isArray(o)) { o = o[0]; continue; }
+      if (o && typeof o === 'object') {
+        if (Array.isArray(o.items) && o.items.length) { o = o.items[0]; continue; }
+        var ks = Object.keys(o);
+        if (ks.length === 1 && o[ks[0]] && typeof o[ks[0]] === 'object' && !o.meaning && !o.detail) { o = o[ks[0]]; continue; }
+      }
+      break;
+    }
+    return (o && typeof o === 'object') ? o : {};
+  }
+
   // 改單詞本身（改名）：位置不變；已有同名單詞會先問；雲端也一併改
   function renameVocabItem(oldTerm, newTerm, meaning, note) {
     var cleanNew = String(newTerm || '').trim();
@@ -1466,14 +1481,17 @@
       btnEl.textContent = '生成中…';
     }
 
-    var prompt = '請針對以下日文單詞、慣用句或句子提供解釋，並嚴格只輸出 JSON 格式：\n' +
-      '{' + VOCAB_FIELDS_SPEC + '}\n' + VOCAB_RULES + '\n' +
+    var prompt = '請針對以下日文單詞、慣用句或句子提供解釋。\n' +
       domainInstruction(domainHintEl.value, false) +
+      '嚴格只輸出 JSON 格式，不要有任何其他文字：\n' +
+      '{' + VOCAB_FIELDS_SPEC + '}\n' + VOCAB_RULES + '\n' +
       '詞條：' + term;
 
     return callFlashJson(prompt)
       .then(function(parsed) {
-        var v = aiToVocab(term, parsed);
+        var v = aiToVocab(term, unwrapVocabReply(parsed));
+        // AI 沒給出任何解釋時，不要拿空白去蓋掉原本的內容
+        if (!v.meaning && !v.note) throw new Error('AI 回傳的內容不能用（沒有解釋），原本的內容沒有被改動，提示也還留著，可以再按一次。\n收到的內容：' + JSON.stringify(parsed).slice(0, 160));
         upsertVocabItem(term, v.meaning, v.note, !!announceInChat);
         domainHintEl.value = '';   // 提示只用一次
         if (btnEl === manualAddBtn) manualTermInput.value = '';
@@ -1510,7 +1528,7 @@
         res.items.forEach(function(it) {
           if (it && it.term) {
             var v = aiToVocab(it.term, it);
-            upsertVocabItem(it.term, v.meaning, v.note, true);
+            if (v.meaning || v.note) upsertVocabItem(it.term, v.meaning, v.note, true);
           }
         });
       }
@@ -1563,7 +1581,7 @@
         }
         if (list.length === 1) {
           var v1 = aiToVocab(list[0].term, list[0]);
-          upsertVocabItem(list[0].term, v1.meaning, v1.note, true);
+          if (v1.meaning || v1.note) upsertVocabItem(list[0].term, v1.meaning, v1.note, true);
           return;
         }
         var oldBar = lineEl.querySelector('.cand-bar');
@@ -1585,6 +1603,7 @@
           chip.addEventListener('click', function() {
             if (chip.classList.contains('saved')) return;
             var vc = aiToVocab(it.term, it);
+            if (!vc.meaning && !vc.note) return;
             upsertVocabItem(it.term, vc.meaning, vc.note, true);
             chip.classList.add('saved');
             chip.textContent = '✓ 已收錄 ' + it.term;
